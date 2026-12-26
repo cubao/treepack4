@@ -1,0 +1,148 @@
+# 使用 treepack4
+
+用 `python -m pip install .` 从项目目录安装。Python 包、命令行工具都叫 `treepack4`。`python -m treepack4` 和 `treepack4` 等价。包版本和归档格式版本独立。
+
+## 从一个旧包开始
+
+```python
+from treepack4 import Reader
+
+with Reader("browse.treepack") as r:
+    print(r.version, r.meta)
+    print(r.list_dir())
+    print(r.list_dir("src"))
+    assert r.read_file("src/a.txt") == b"alpha\n"
+    print(r.resolve_tree())
+```
+
+可以使用[五个独立样例](compat/vectors.md)中的 `browse.treepack`。读端按文件头识别版本。v1 至 v3 的元数据在前部，v4 的根和尾记录在末尾。打开旧包不会改写它，旧版读取器也不能读取 v4。
+
+`Reader` 接受文件路径、完整 `bytes`、HTTP(S) URL 和 `read_at(offset, length) -> bytes` 回调。v4 回调还需要给出 `size=归档总长度`。回调坐标相对文件开头，参数二是字节数。`read_range(path, start, end)` 和 `load_bytes(start, end)` 的第三或第二个位置参数是排他终点。
+
+| 需求 | 调用 |
+| --- | --- |
+| 只看一层 | `list_dir(path)` 返回 `Entry(name, type)`。目录类型为 `dir` 或 `dir_index_ref` |
+| 取属性、列整树 | `stat(path)` 返回条目副本，`walk()` 给出根下所有路径与类型，`resolve_tree()` 生成完整嵌套映射，保留文件描述和引用 |
+| 读文件 | `read_file(path)` 得到解码字节，缺失返回 `None`，空文件返回 `b""`。另有 `read_file_text` 和 `read_file_json` |
+| 查文件区间 | `blob_info(path)` 描述存储区间。v1 至 v3 需加 `r.blob_offset` 才得到绝对偏移，v4 的 `blob_offset` 为 0 |
+| 对比编码结果 | `read_stored(path)` 取得存储字节，`read_raw_blob(path)` 去掉加密封装，保留压缩帧 |
+| 验证整包 | `verify()` 校验可达页与本包文件，返回本地文件块条目数。`verify(decode=False)` 只核对存储范围及已有摘要，不验证文件解封和解压 |
+
+首次访问元数据时选定提交。每个读取器独立持有目录缓存，本地读取器还可能缓存最近一个小文件。`clear_cache()` 清除这两类缓存，保留选定的根。工作文件有新提交时重新创建读取器。`resolve_tree()` 和 `walk()` 会读取全部可达目录页，按路径访问只加载所需的页。
+
+未压缩的明文块可直接局部读取，局部响应无法证明整个文件的 SHA-256。压缩或加密文件须先完整解码。默认单文件解码上限 512 MiB，信任数据来源后可在 `Reader` 设置 `max_file_size`。读取或整理原样块时可按片处理大文件。单个索引的存储长度和解压长度上限各 128 MiB，路径至多 256 层。常规写出限制页预算在 512 B 至 16 MiB 之间，默认 16 KiB，单个超大条目可能超过预算。
+
+### 路径与三类链接
+
+路径用 `/` 分隔。普通文件读取不发出外部请求。`symlink` 默认返回目标文本，显式指定 `follow_symlink=True` 才跟随末端链接，最多 40 跳。v4 中以 `/` 开头的目标从包内根解释，旧包保留[历史路径语义](compat/behavior.md)。`external_ref` 表示单个包外对象，`treepack_ref` 表示另一个包的挂载点。二者保持原标签。
+
+```python
+from treepack4 import Reader
+
+with Reader("child.treepack") as child, Reader(
+    "main.treepack",
+    ref_resolver=lambda ref, backend: child if (ref, backend) == ("lib", "local") else None,
+    external_resolver=lambda ref, backend: b"sample" if (ref, backend) == ("note", "mem") else None,
+) as parent:
+    paths = parent.files_with_refs()
+    data = parent.read_file_with_refs("vendor/a.txt")
+    tree = parent.resolve_tree(resolve_refs=True)
+```
+
+`ref_resolver` 返回子读取器，生命周期由调用方管理。`external_resolver` 返回单个文件的字节。`files` 和 `refs` 只枚举当前归档。要求展开整树时，缺失解析器、循环或过深的跨包挂载会抛 `ResolutionError`。按路径查不到目标时返回 `None`。`squash` 保留外部标识，不下载目标。
+
+## 本地工作文件与整理
+
+```python
+from treepack4 import Reader, create, edit, squash
+
+with create("work.tp4", work=True, meta={"project": "demo"}) as first:
+    first.put("src/a.txt", b"alpha\n", attributes={"language": "text"})
+    first.put("notes", b"private draft")
+    first.mkdir("empty")
+
+with edit("work.tp4", expected_commit=first.commit) as patch:
+    patch.remove("notes")
+    patch.move("src/a.txt", "src/first.txt")
+    patch.put("src/b.txt", b"beta\n")
+    patch.set_meta({"project": "demo", "ready": True})
+
+squash("work.tp4", "final.treepack")
+with Reader("final.treepack") as final:
+    assert not final.is_work and final.generation == 1
+    assert final.read_file("src/first.txt") == b"alpha\n"
+    assert final.read_file("notes") is None
+    assert final.verify() == 2
+```
+
+`create` 和 `pack` 默认生成不可修改的归档。需要本地调试时使用 `work=True`，或对已有包使用 `checkout(source, new_path)`。创建、整理、恢复均要求输出路径不存在。工作文件应为本地普通文件，不能是符号链接或有其他硬链接。
+
+- `put` 接受字节，`put_file` 接受磁盘路径。自动压缩从 64 字节开始尝试，帧更小时才选用。按磁盘文件导入时，未加密且大于 64 MiB 的文件默认分段原样写入。`compress=False` 总是原样存储，`compress=True` 强制压缩。加密及强制压缩路径需要为单个文件分配内存。
+- `mkdir` 保留空目录。`move` 复用原文件块，目标不得存在。`remove` 删除非空目录时须带 `recursive=True`。`set_meta` 整体替换用户映射。`value`、`symlink`、`mount`、`external` 分别写内联字符串、链接、子包引用和包外文件引用。
+- 每次 `edit` 按调用顺序暂存一批操作。正常离开上下文后发布一次追加，`writer.commit` 此时才可用。操作失败时让异常退出上下文。提交时校验工作文件身份和基准，若另一写入者已先提交，抛 `ConflictError`。重新读取后由上层决定如何合并。
+- 工作文件只追加，旧内容和删除项仍可能在历史区间。一次新建事务内反复覆盖后也可能留下不可达块。**分享和按内容寻址前用 `squash` 导出到新路径。** 默认合并读取连续的有效区间，原样复制文件块，重新组织元数据。显式 `level=9` 等参数才会逐文件解码重压。
+- 新导出会重新生成随机文件标识。`commit` 用于选定基准，存储系统的内容地址应根据最终整个文件计算。同一棵树的两次导出可能有不同的字节和内容地址。
+
+### 加密
+
+```python
+from getpass import getpass
+from treepack4 import Reader, create, edit, squash
+
+secret = getpass()
+with create("private.tp4", work=True, passcode=secret) as w:
+    w.put("a", b"original")
+with edit("private.tp4", passcode=secret) as w:
+    w.put("b", b"another")
+squash("private.tp4", "sealed.treepack", passcode=secret)
+with Reader("sealed.treepack", passcode=secret) as r:
+    assert r.is_encrypted and r.verify() == 2
+```
+
+每份文档共用一个口令和一种加密方式。默认使用 Argon2id 派生密钥，可在新建时选择 `kdf="pbkdf2"`。封装采用 ChaCha20-Poly1305。`put_stored` 接受已经封装的完整存储块，必须使用当前文档的密钥上下文。即使口令相同，不同盐派生的密钥也不同。调用方负责一致性，写端不逐块解封。可用 `verify()` 完整检查。详见[加密封装](spec/v4.md)。
+
+迁移时使用 `squash(old, new, passcode=...)` 或 `checkout`。加密 v3 的关联数据与 v4 不同，需要解封和重新加密，已有 zstd 帧可保留。极少数旧块若同时缺少 `original_size` 和 zstd 帧内的长度，迁移会解压一次以确定长度。所有 v4 文件条目均有原始长度，默认整理无需这个步骤。
+
+### 命令行
+
+```sh
+treepack4 pack ./project original.treepack
+treepack4 checkout original.treepack draft.tp4
+treepack4 patch draft.tp4 --put src/a.txt ./updated.txt --mkdir tmp --remove tmp
+treepack4 info draft.tp4
+treepack4 squash draft.tp4 release.treepack
+treepack4 ls release.treepack src
+treepack4 cat release.treepack src/a.txt
+treepack4 verify release.treepack
+```
+
+`pack --work` 直接创建工作文件。`pack --encrypt` 加密写出，未设 `TREEPACK4_PASSCODE` 时提示输入。其他命令可添加 `--ask-passcode` 或从该环境变量读取。口令不作为命令行参数传入。`patch --base HASH` 要求给定的基准提交，`--recursive` 允许移除非空目录。`squash --level N` 强制重压。`info` 和 `recover` 输出 JSON，`cat` 原样写二进制标准输出。
+
+### 异常恢复
+
+正常读取遇到损坏、缺失尾记录或多余尾部字节时会报错。用 `treepack4 recover damaged.tp4 restored.treepack` 显式向前寻找最近可验证的提交。命令会校验历史指针、根和可达内容，输出所选代号、原提交标识及跳过的字节数。恢复导出到另一个路径，保留输入。最坏情况下会扫描整个工作文件。若提交的最终同步报错，先重新检查磁盘上的提交再决定是否重试。
+
+## 浏览尚未打包的目录
+
+```sh
+treepack4 serve ./project --mode range
+treepack4 serve ./project --mode live
+```
+
+两条命令分别在独立终端运行。第一条输出的 URL 可直接交给 `Reader(url)`、`treepack4 ls URL` 或 `treepack4 squash URL saved.treepack`。第二条用 `LiveReader(url)`、`treepack4 ls URL --live` 或 `treepack4 cat URL src/a.txt --live`。命令行每次调用都会打开新会话，要跨操作检查变动需复用同一个 `LiveReader`。
+
+```python
+from treepack4 import LiveReader, SourceChanged
+
+tree = LiveReader(live_url)
+try:
+    print(tree.list_dir())
+    print(tree.list_dir("src"))
+    print(tree.read_file("src/a.txt"))
+except SourceChanged:
+    print("目录已经变化，请重新打开")
+```
+
+无需网络时用 `Folder(directory)` 直接按层访问，或用 `v = VirtualArchive(directory)` 和 `Reader(v, size=v.size)` 读取虚拟归档。`serve(directory, mode="live")` 返回已绑定的服务器对象，访问地址为 `server.url`，在上下文中调用 `server.serve_forever()` 开始处理请求。
+
+两种服务均为本地调试工具。默认绑定回环地址，URL 含临时访问凭据。目录内的隐藏文件也会暴露。live 固定已展示路径的身份、大小和时间戳，复访时检查，不保证整棵目录处于同一个历史时刻。完整约定和限制见[服务协议](spec/serve.md)。

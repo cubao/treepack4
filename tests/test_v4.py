@@ -1,0 +1,394 @@
+import hashlib
+import random
+import struct
+
+import msgpack
+import pytest
+import zstandard
+
+import treepack4 as tp
+
+
+@pytest.mark.parametrize("name", ["one", "browse", "plain3", "pbkdf", "argon"])
+def test_squash_old_to_v4(tmp_path, vectors, name):
+    dest = tmp_path / "archive"
+    tp.squash(vectors[name], dest, passcode="demo-only")
+    with (
+        tp.Reader(vectors[name], passcode="demo-only") as old,
+        tp.Reader(dest, passcode="demo-only") as new,
+    ):
+        assert new.version == 4 and not new.is_work and new.generation == 1
+        assert new.meta == old.meta
+        assert new.kdf == old.kdf
+        assert new.files == old.files
+        for f in old.files:
+            assert new.read_file(f) == old.read_file(f)
+            assert new.read_raw_blob(f) == old.read_raw_blob(f)
+        if old.is_encrypted:
+            assert new.read_stored("src/a.txt") != old.read_stored("src/a.txt")
+
+
+def test_wire_layout(tmp_path):
+    p = tmp_path / "plain"
+    with tp.create(p, meta={"doc": "sample"}) as w:
+        w.put("a", b"word", compress=False)
+        w.put("empty", b"")
+        w.mkdir("d")
+    data = p.read_bytes()
+    assert data[:24] == struct.pack("<8s4I", b"TreePack", 0, 4, 0, 0)
+    assert data[40:80] == bytes(40)
+    assert data[80:84] == b"word"
+    tail = data[-128:]
+    magic, gen, end, previous, off, n, ident, root_hash, commit = struct.unpack(
+        "<8s5Q16s32s32s", tail
+    )
+    assert (magic, gen, end, previous, off) == (b"TP4END\r\n", 1, len(data), 0, 84)
+    assert ident == data[24:40] and len(data) == off + n + 128
+    assert commit == hashlib.sha256(data[:80] + tail[:96]).digest()
+    assert commit.hex() == w.commit
+    stored = data[off : off + n]
+    assert hashlib.sha256(stored).digest() == root_hash
+    record = msgpack.unpackb(zstandard.ZstdDecompressor().decompress(stored))
+    assert record["meta"] == {"doc": "sample"}
+    assert record["tree"]["index"]["a"]["range"] == [80, 84]
+    assert record["tree"]["index"]["empty"]["range"] == [84, 84]
+    assert record["tree"]["index"]["d"] == {"type": "dir", "index": {}}
+    with tp.Reader(data) as r:
+        assert r.read_file("empty") == b""
+        assert r.read_file("missing") is None
+        assert r.verify() == 2
+    with (
+        tp.Reader(lambda s, n: data[s : s + n]) as r,
+        pytest.raises(ValueError, match="requires size"),
+    ):
+        r.list_dir()
+
+
+def test_empty_tree(tmp_path):
+    p = tmp_path / "empty"
+    with tp.create(p):
+        pass
+    with tp.Reader(p) as r:
+        assert r.resolve_tree() == {} and r.files == [] and r.verify() == 0
+
+
+@pytest.mark.parametrize(
+    ("code", "kdf"), [(None, "argon2id"), ("中文口令", "argon2id"), ("passcode", "pbkdf2")]
+)
+def test_append_snapshot_squash(tmp_path, code, kdf, monkeypatch):
+    work = tmp_path / "dev"
+    archive = tmp_path / "immutable"
+    attrs = {"summary": {"title": "kept"}, "content_hash": "old-id", "bytes": b"\x01\x02"}
+    deleted = b"obsolete for sure"
+    with tp.create(work, passcode=code, kdf=kdf, work=True) as first:
+        first.put("unused", deleted)
+        first.put("unchanged", b"repeat this text" * 90, compress=True, attributes=attrs)
+        first.put("d/a", b"old")
+        first.mkdir("empty")
+        first.symlink("d/link", "../unchanged")
+        first.value("version", "四")
+        first.external("outside", "id", "store", 99)
+        first.mount("vendor", "lib", "store")
+    prefix = work.read_bytes()
+    with tp.Reader(work, passcode=code) as before:
+        original = before.read_stored("unchanged")
+        original_offset = before.stat("unchanged")["range"][0]
+        assert before.is_work and before.commit == first.commit
+        with tp.edit(work, passcode=code, expected_commit=first.commit) as w:
+            w.put("d/a", b"new")
+            w.put("added/z", b"")
+            w.remove("unused")
+            w.move("added", "moved")
+            w.set_meta({"update": 1})
+        current = work.read_bytes()
+        assert current.startswith(prefix)
+        assert before.read_file("d/a") == b"old"
+        assert before.read_file("unused") == deleted
+        assert before.read_file("moved/z") is None
+    assert struct.unpack_from("<Q", current, len(current) - 128 + 24)[0] == len(prefix) - 128
+    with tp.Reader(work, passcode=code) as r:
+        assert r.generation == 2 and r.commit == w.commit
+        assert r.read_stored("unchanged") == original
+        assert r.read_file("d/a") == b"new" and r.read_file("unused") is None
+        assert r.read_file("moved/z") == b"" and r.stat("added") is None
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("default squash must not invoke the file codec")
+
+    with monkeypatch.context() as context:
+        for method in ("read_file", "read_raw_blob", "_raw", "_file"):
+            context.setattr(tp.Reader, method, forbidden)
+        context.setattr(tp.Writer, "put", forbidden)
+        tp.squash(work, archive, passcode=code)
+    assert work.read_bytes() == current and deleted not in archive.read_bytes()
+    with tp.Reader(archive, passcode=code) as out:
+        assert out.generation == 1 and not out.is_work
+        assert out.meta == {"update": 1}
+        assert out.stat("unchanged")["range"][0] == 80 < original_offset
+        assert out.read_stored("unchanged") == original
+        assert out.read_range("unchanged", 7, 11) == b"this"
+        assert out.read_file("d/link", follow_symlink=True) == b"repeat this text" * 90
+        assert out.inline_values == [("version", "四")]
+        assert out.read_file("version") == "四".encode()
+        assert out.stat("empty") == {"type": "dir"}
+        assert out.stat("outside")["original_size"] == 99 and out.stat("vendor")["ref"] == "lib"
+        assert all(out.stat("unchanged")[k] == v for k, v in attrs.items())
+        assert out.verify() == 3
+        if code:
+            assert out.kdf == kdf
+            assert b"unchanged" not in archive.read_bytes()
+            with tp.Reader(archive, passcode="bad") as bad, pytest.raises(tp.PasscodeError):
+                bad.list_dir()
+    with pytest.raises(tp.ImmutableError), tp.edit(archive, passcode=code):
+        pytest.fail("cannot edit immutable archive")
+
+
+def test_recompress_checkout_and_history(tmp_path):
+    work = tmp_path / "work"
+    p = tmp_path / "frozen"
+    with tp.create(p) as w:
+        w.put("raw", b"ABCD" * 100, compress=False)
+    initial = p.read_bytes()
+    tp.checkout(p, work)
+    with tp.edit(work) as w:
+        w.move("raw", "renamed")
+    with pytest.raises(FileExistsError):
+        tp.squash(work, p)
+    assert p.read_bytes() == initial
+    tp.squash(work, tmp_path / "out", level=9)
+    with tp.Reader(tmp_path / "out") as r:
+        assert r.read_file("renamed") == b"ABCD" * 100
+        assert r.blob_info("renamed")["compressed"]
+
+
+def test_transaction_rollback_and_stale_edits(tmp_path):
+    p = tmp_path / "local"
+    with tp.create(p, work=True) as base:
+        base.put("base", b"original")
+    old = p.read_bytes()
+    with pytest.raises(ValueError), tp.edit(p) as patch:
+        patch.put("x", b"temp")
+        patch.move("x", "x/child")
+    assert p.read_bytes() == old
+    with pytest.raises(tp.ConflictError), tp.edit(p) as slow:
+        slow.put("stale", b"BAD")
+        with tp.edit(p) as fast:
+            fast.put("fresh", b"good")
+        winner = p.read_bytes()
+    assert p.read_bytes() == winner and winner.startswith(old)
+    assert slow.commit is None and fast.commit
+    with pytest.raises(tp.ConflictError), tp.edit(p, expected_commit=base.commit):
+        pass
+    with pytest.raises(FileExistsError), tp.create(p):
+        pass
+    if hasattr(p, "hardlink_to"):
+        alias = tmp_path / "alias"
+        alias.hardlink_to(p)
+        with pytest.raises(tp.ImmutableError), tp.edit(alias):
+            pass
+
+
+def test_multilevel_pages_and_updates(tmp_path):
+    p = tmp_path / "wide"
+    rand = random.Random(179)
+    expected = {f"f{i:04}": rand.randbytes(20) for i in range(170)}
+    with tp.create(p, work=True, page_size=512) as w:
+        for name, val in expected.items():
+            w.put(name, val)
+    size = p.stat().st_size
+    for n in range(12):
+        with tp.edit(p, page_size=512) as patch:
+            for _ in range(10):
+                name = f"f{rand.randrange(200):04}"
+                if rand.random() < 0.25 and name in expected:
+                    patch.remove(name)
+                    del expected[name]
+                else:
+                    expected[name] = rand.randbytes(27)
+                    patch.put(name, expected[name])
+        with tp.Reader(p) as reader:
+            assert reader.files == sorted(expected)
+            assert all(reader.read_file(k) == v for k, v in expected.items())
+            assert reader.generation == n + 2
+    calls = []
+    data = p.read_bytes()
+
+    def fetch(start, length):
+        calls.append((start, length))
+        return data[start : start + length]
+
+    with tp.Reader(fetch, size=len(data)) as r:
+        key = sorted(expected)[-1]
+        assert r.read_file(key) == expected[key]
+        assert sum(n for s, n in calls) < size // 2
+
+
+@pytest.mark.parametrize("junk", [b"short", b"TP4END\r\n" + bytes(120), b"z" * (2**20 + 4)])
+def test_interruption_and_recovery(tmp_path, junk):
+    p = tmp_path / "input"
+    with tp.create(p, work=True) as w:
+        w.put("item", b"first")
+    with tp.edit(p) as w:
+        w.put("item", b"last")
+    p.write_bytes(p.read_bytes() + junk)
+    before = p.read_bytes()
+    with tp.Reader(p) as r, pytest.raises(tp.FormatError):
+        r.list_dir()
+    result = tp.recover(p, tmp_path / "safe")
+    assert result == {"generation": 2, "ignored_bytes": len(junk), "commit": w.commit}
+    assert p.read_bytes() == before
+    with tp.Reader(tmp_path / "safe") as r:
+        assert r.read_file("item") == b"last" and r.generation == 1
+
+
+def test_integrity_and_no_silent_fallback(tmp_path):
+    p = tmp_path / "work"
+    with tp.create(p, work=True) as w:
+        w.put("file", b"a")
+    with tp.edit(p) as w:
+        w.put("file", b"b")
+    with tp.Reader(p) as r:
+        off = r.stat("file")["range"][0]
+    damaged = bytearray(p.read_bytes())
+    damaged[off] ^= 1
+    with tp.Reader(bytes(damaged)) as r, pytest.raises(tp.IntegrityError):
+        r.read_file("file")
+    with pytest.raises(tp.IntegrityError):
+        tp.squash(bytes(damaged), tmp_path / "unused")
+    assert not (tmp_path / "unused").exists()
+    for index in [24, -1, -55, -129]:
+        raw = bytearray(p.read_bytes())
+        raw[index] ^= 1
+        with tp.Reader(bytes(raw)) as r, pytest.raises(tp.FormatError):
+            r.list_dir()
+
+
+def test_resolvers(tmp_path):
+    p = tmp_path / "primary"
+    with tp.create(p) as w:
+        w.mount("vendor", "child", "local")
+        w.external("outside", "demo", "cache", 7)
+        w.symlink("loop", "loop")
+    with tp.create(tmp_path / "child") as w:
+        w.put("f", b"inside")
+    with (
+        tp.Reader(tmp_path / "child") as child,
+        tp.Reader(
+            p,
+            ref_resolver=lambda ref, backend: child,
+            external_resolver=lambda ref, backend: b"outside",
+        ) as r,
+    ):
+        assert r.read_file("loop", follow_symlink=True) is None
+        assert r.read_file("vendor/f") is None
+        assert r.read_file_with_refs("vendor/f") == b"inside"
+        assert r.read_file_with_refs("outside") == b"outside"
+        assert r.files_with_refs() == ["loop", "outside", "vendor/f"]
+        assert r.resolve_tree(resolve_refs=True)["vendor"]["f"]["original_size"] == 6
+    with tp.Reader(p) as r:
+        r.ref_resolver = lambda ref, backend: r
+        with pytest.raises(tp.ResolutionError):
+            r.resolve_tree(resolve_refs=True)
+        with pytest.raises(tp.ResolutionError):
+            r.files_with_refs()
+
+
+def test_coalesced_live_ranges_and_shared_blocks(tmp_path):
+    from treepack4._source import CallbackSource
+
+    p = tmp_path / "archive"
+    with tp.create(p) as w:
+        w.put("first", b"aa")
+        w.put("second", b"bb")
+        w.put("removed", b"secret")
+        w.put("third", b"cc")
+        w.put("last", b"dd")
+        w.remove("removed")
+        # Two independent names refer to exactly the same stored interval.
+        w._index.put("alias", w._index.lookup("second"))
+    data = p.read_bytes()
+    calls = []
+
+    def fetch(start, length):
+        calls.append((start, length))
+        return data[start : start + length]
+
+    target = tmp_path / "result"
+    tp.squash(CallbackSource(fetch, len(data)), target)
+    assert [(s, n) for s, n in calls if 80 <= s < 94] == [(80, 4), (90, 4)]
+    assert target.read_bytes()[80:88] == b"aabbccdd"
+    with tp.Reader(target) as r:
+        assert r.stat("second") == r.stat("alias")
+        assert r.verify() == 5
+        assert r.read_range("third", 1, 2) == b"c"
+        assert r.read_range("third", 2, 2) == b""
+        for a, b in [(-1, 1), (1, 0), (0, 3)]:
+            with pytest.raises(ValueError):
+                r.read_range("third", a, b)
+
+
+def test_streamed_verify_and_raw_copy(tmp_path):
+    f = tmp_path / "test"
+    data = b"12345678" * 300000
+    with tp.create(f) as w:
+        w.put("raw", data, compress=False)
+    calls = []
+    with f.open("rb") as stream:
+
+        def fetch(start, n):
+            calls.append(n)
+            stream.seek(start)
+            return stream.read(n)
+
+        with tp.Reader(fetch, size=f.stat().st_size, max_file_size=16) as r:
+            assert r.read_range("raw", 0, 8) == data[:8]
+            assert r.verify() == 1
+            assert max(calls) <= 1 << 20
+            with pytest.raises(tp.FormatError):
+                r.read_file("raw")
+    tp.squash(f, tmp_path / "copy")
+    with tp.Reader(tmp_path / "copy") as r:
+        assert r.read_file("raw") == data
+
+
+def test_opaque_encrypted_blocks_are_callers_responsibility(tmp_path):
+    f = tmp_path / "sealed"
+    with tp.create(f, passcode="demo", work=True) as w:
+        w.put("x", b"abc")
+    with tp.Reader(f, passcode="demo") as r:
+        stored = r.read_stored("x")
+    # The length is valid but the block belongs to another document's salt.
+    with tp.create(tmp_path / "other", passcode="demo") as w:
+        w.put_stored("x", stored, compressed=False, original_size=3)
+    with tp.Reader(tmp_path / "other", passcode="demo") as r:
+        assert r.verify(decode=False) == 1
+        with pytest.raises(tp.PasscodeError):
+            r.read_file("x")
+
+
+def test_depth_limit_and_unchanged_directory(tmp_path):
+    path = "/".join(["a"] * 256)
+    f = tmp_path / "nested"
+    with tp.create(f, work=True, page_size=512) as w:
+        w.put(path, b"deep")
+        for i in range(32):
+            w.put(f"large/{i:02}", str(i).encode())
+    with tp.Reader(f) as before:
+        assert before.read_file(path) == b"deep"
+        assert before.verify() == 33
+        saved = before.stat("large")
+        assert saved["type"] == "dir_index_ref"
+    with tp.edit(f, page_size=512) as patch:
+        patch.put("x", b"new")
+    with tp.Reader(f) as after:
+        assert after.stat("large") == saved
+        assert after.read_file("large/07") == b"7"
+    with pytest.raises(tp.FormatError), tp.edit(f) as patch:
+        patch.put(path + "/too-deep", b"bad")
+    with pytest.raises(tp.FormatError), tp.edit(f) as patch:
+        patch.move("a", "new/a")
+    with tp.edit(f, page_size=512) as patch:
+        for i in range(100):
+            patch.put(f"shard-{i}", b"file")
+    with tp.Reader(f) as reader:
+        assert reader.read_file(path) == b"deep" and reader.verify() == 134

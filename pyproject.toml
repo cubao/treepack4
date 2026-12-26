@@ -1,0 +1,41 @@
+[build-system]
+requires = ["scikit-build-core>=0.10", "nanobind>=2.6,<4", "nlohmann_json>=3.11.3,<4"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "treepack4"
+version = "0.1.0"
+description = "Random access to TreePack archives, immutable v4 export and local work files"
+readme = "docs/package.md"
+requires-python = ">=3.10"
+dependencies = ["zstandard>=0.23", "cryptography>=44"]
+
+[project.scripts]
+treepack4 = "treepack4.cli:main"
+
+[project.optional-dependencies]
+test = ["pytest>=8", "msgpack>=1.0"]
+
+[tool.scikit-build]
+build-dir = "build/{wheel_tag}"
+wheel.packages = ["src/treepack4"]
+wheel.license-files = ["docs/licenses/*"]
+sdist.include = [
+    "cpp/*.cpp", "cpp/*.hpp", "docs/compat/*.md", "docs/spec/*.md", "docs/usage.md",
+    "docs/package.md", "docs/licenses/*.txt", "tests/*.py",
+]
+sdist.exclude = [
+    ".venv*", "build", "dist", "*.treepack", "*.tp4", "**/__pycache__/**", "**/*.pyc",
+    "docs/research", "docs/design", "docs/README.md", "docs/verification.md",
+    "docs/development.md", ".github", "AGENTS.md", "/README.md",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP", "B"]

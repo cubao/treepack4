@@ -2,6 +2,12 @@
 
 从 [README.md](README.md) 确认项目目标、兼容方向和待讨论的扩展。按当前任务所属阶段工作，立项、参考调研和实现分开提交。
 
+## 新会话从哪里开始
+
+第 1 阶段的参考调研已完成。下一阶段是独立重写。先看[文件格式](docs/compat/format.md)、[读写行为](docs/compat/behavior.md)、[查看器行为](docs/compat/viewer.md)。以[五份小归档](docs/compat/vectors.md)和[逐次读取记录](docs/compat/examples.md)为起点，优先跑通 `browse.treepack` 的根目录、`src` 子索引和 `src/a.txt` 读取，再验证其他版本和写出方向。
+
+独立实现会话只使用 `docs/compat/` 下的调研交付物及后续确认的需求和测试数据。下方参考仓库入口、`docs/research/` 中的源码分析和复核记录留给独立的调研上下文。文件尾元数据、链接统一与 `.rrd` 借鉴均待讨论。
+
 ## 调研参考项目时
 
 两个相邻仓库是本地参考资料。记录所查版本的 Git 提交和相关路径，便于复核。以下入口相对于各自仓库根目录。

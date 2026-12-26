@@ -82,4 +82,5 @@ done
 - live 模式记录每次列目录的层级，测试未观察子目录内新增、已观察项替换、父目录换向、根替换、过期及新会话。Chromium 153.0.8010.12 实测跨源头部范围、后缀范围、单文件范围和 live 变更后返回 409。未改动或发布既有 viewer。
 - 同一源码包在 macOS arm64 上分别构建并独立安装到 CPython 3.10.16、3.11.16、3.12.10、3.13.15、3.14.7，每个环境 60 项测试通过。六个发行物均通过 `twine check --strict`。本地还运行了 pre-commit、Actionlint 和类型声明静态检查。
 - 另在干净的 CPython 3.12 环境中用标准 pip 安装源码包，`pip check` 及从源码包解出的 60 项测试均通过。五个原生模块的 macOS 部署目标都是 11.0，直接链接系统 libc++ 和 libSystem。未在早期 macOS 版本上运行。
+- `mypy --strict src/treepack4/*.pyi` 通过。额外运行 `mypy.stubtest` 时，私有扩展 `_core` 的四个函数和 `Index` 仍有运行时类型差异。它们使用 nanobind 的 `nb_func` 和 `nb_type`，可调用且通过功能测试。公开接口未报告同类差异。
 - 已配置 Linux、macOS 和 Windows 的[测试及发行流程](development.md)。这份记录不包含远端 CI、Linux 或 Windows 实机结果，也未向 PyPI 上传。

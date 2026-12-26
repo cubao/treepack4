@@ -5,6 +5,32 @@ from os import PathLike
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, TypeAlias
 
+__all__ = [
+    "ConflictError",
+    "Entry",
+    "Folder",
+    "FormatError",
+    "ImmutableError",
+    "IntegrityError",
+    "LiveReader",
+    "PasscodeError",
+    "Reader",
+    "ResolutionError",
+    "Server",
+    "SourceChanged",
+    "Tree",
+    "TreePackReader",
+    "VirtualArchive",
+    "Writer",
+    "checkout",
+    "create",
+    "edit",
+    "pack",
+    "recover",
+    "serve",
+    "squash",
+]
+
 _Path: TypeAlias = str | PathLike[str]
 _Source: TypeAlias = _Path | bytes | Callable[[int, int], bytes]
 _Meta: TypeAlias = dict[str, Any]
@@ -99,7 +125,7 @@ class Writer:
         *,
         work: bool = False,
         level: int = 3,
-        page_size: int = 16384,
+        page_size: int = 8192,
         base: Reader | None = None,
     ) -> None: ...
     def put(
@@ -143,7 +169,7 @@ def create(
     passcode: str | None = None,
     kdf: _Kdf = "argon2id",
     level: int = 3,
-    page_size: int = 16384,
+    page_size: int = 8192,
     meta: _Meta | None = None,
 ) -> AbstractContextManager[Writer]: ...
 def edit(
@@ -152,7 +178,7 @@ def edit(
     passcode: str | None = None,
     expected_commit: str | None = None,
     level: int = 3,
-    page_size: int = 16384,
+    page_size: int = 8192,
 ) -> AbstractContextManager[Writer]: ...
 def pack(
     directory: _Path,
@@ -163,11 +189,11 @@ def pack(
     work: bool = False,
     level: int = 3,
     compress: bool | None = None,
-    page_size: int = 16384,
+    page_size: int = 8192,
     meta: _Meta | None = None,
 ) -> str: ...
 def checkout(
-    source: _Source, dest: _Path, *, passcode: str | None = None, page_size: int = 16384
+    source: _Source, dest: _Path, *, passcode: str | None = None, page_size: int = 8192
 ) -> str: ...
 def squash(
     source: _Source,
@@ -175,7 +201,7 @@ def squash(
     *,
     passcode: str | None = None,
     level: int | None = None,
-    page_size: int = 16384,
+    page_size: int = 8192,
 ) -> str: ...
 def recover(source: _Path, dest: _Path, *, passcode: str | None = None) -> dict[str, str | int]: ...
 
@@ -189,7 +215,7 @@ class VirtualArchive:
     size: int
     tree: Folder
     def __init__(
-        self, directory: _Path, *, meta: _Meta | None = None, page_size: int = 16384
+        self, directory: _Path, *, meta: _Meta | None = None, page_size: int = 8192
     ) -> None: ...
     def read(self, start: int, length: int) -> bytes: ...
     def __call__(self, start: int, length: int) -> bytes: ...

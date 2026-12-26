@@ -96,3 +96,17 @@ def test_validator_and_scoped_headers(vectors):
         assert all(h["If-Match"] == '"initial"' for h in direct[1:])
         assert all(h["X-Private"] == "test-token" for h in direct)
         assert all("X-Private" not in h for h in redirected)
+
+
+def test_v4_fetches_head_and_tail_once(tmp_path):
+    path = tmp_path / "archive"
+    with tp.create(path) as w:
+        w.put("file", b"payload")
+    with endpoint(path.read_bytes()) as (url, seen), tp.Reader(url) as r:
+        assert r.list_dir() == [("file", "file_blob")]
+        assert [h["Range"] for _, h in seen] == [
+            "bytes=0-79",
+            f"bytes=80-{path.stat().st_size - 1}",
+        ]
+        assert r.read_file("file") == b"payload"
+        assert seen[-1][1]["Range"] == "bytes=80-86"

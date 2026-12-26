@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import struct
+import threading
 
 import zstandard as zstd
 from cryptography.exceptions import InvalidTag
@@ -26,8 +27,16 @@ class IntegrityError(FormatError):
     """A stored checksum does not match."""
 
 
+_contexts = threading.local()
+
+
 def compress(data: bytes, level: int) -> bytes:
-    return zstd.ZstdCompressor(level=level).compress(data)
+    if level != 3:
+        return zstd.ZstdCompressor(level=level).compress(data)
+    ctx = getattr(_contexts, "encoder", None)
+    if ctx is None:
+        ctx = _contexts.encoder = zstd.ZstdCompressor(level=level)
+    return ctx.compress(data)
 
 
 def decompress(data: bytes, limit: int) -> bytes:
@@ -38,9 +47,10 @@ def decompress(data: bytes, limit: int) -> bytes:
         if size > limit:
             raise FormatError("uncompressed size exceeds limit")
         # A missing frame size must not cause unlimited allocation.
-        return zstd.ZstdDecompressor(max_window_size=128 << 20).decompress(
-            data, max_output_size=max(1, limit), allow_extra_data=False
-        )
+        ctx = getattr(_contexts, "decoder", None)
+        if ctx is None:
+            ctx = _contexts.decoder = zstd.ZstdDecompressor(max_window_size=128 << 20)
+        return ctx.decompress(data, max_output_size=max(1, limit), allow_extra_data=False)
     except zstd.ZstdError as exc:
         raise FormatError("bad or oversized zstd frame") from exc
 

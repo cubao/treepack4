@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from functools import partial
+from contextlib import contextmanager
 from typing import NamedTuple
 
 from . import _core
@@ -22,15 +22,64 @@ class ResolutionError(ValueError):
     """A tree mount is cyclic or cannot be resolved."""
 
 
-def _page(source, crypto, version, base, start, end, sha):
-    if end - start > MAX_INDEX:
-        raise FormatError("oversized stored page")
-    stored = source.read(start + base, end - start)
-    if sha:
-        check_sha(stored, sha)
-    return decompress(
-        crypto.open(stored, b"treepack-v4-page" if version == 4 else b"treepack-v3-blob"), MAX_INDEX
-    )
+class _Pages:
+    """Single lookups stay exact. Scans can fetch adjacent directory pages together."""
+
+    def __init__(self, source, crypto, version, base, first, stop):
+        self.source = source
+        self.crypto = crypto
+        self.aad = b"treepack-v4-page" if version == 4 else b"treepack-v3-blob"
+        self.base = base
+        self.first, self.stop = first, stop
+        self.windows = {}
+        self.fetched = set()
+        self.scans = 0
+
+    @contextmanager
+    def scan(self):
+        self.scans += 1
+        try:
+            yield
+        finally:
+            self.scans -= 1
+            if not self.scans:
+                self.windows.clear()
+                self.fetched.clear()
+
+    def _scan_range(self, start, end):
+        # Directory pages are written bottom-up. A depth-first traversal
+        # moves back and forth across boundaries, so keep multiple windows.
+        size = 1 << 20
+        parts = []
+        while start < end:
+            offset = self.first + ((start - self.first) // size) * size
+            stop = min(self.stop, offset + size)
+            window = self.windows.get(offset)
+            if window is None:
+                if offset in self.fetched:
+                    # An evicted window is never speculatively fetched twice.
+                    parts.append(self.source.read(start, min(stop, end) - start))
+                    start = stop
+                    continue
+                window = memoryview(self.source.read(offset, stop - offset))
+                if len(self.windows) >= 8:
+                    self.windows.pop(next(iter(self.windows)))
+                self.windows[offset] = window
+                self.fetched.add(offset)
+            parts.append(window[start - offset : min(stop, end) - offset])
+            start = stop
+        return parts[0] if len(parts) == 1 else b"".join(parts)
+
+    def __call__(self, start, end, digest):
+        if end - start > MAX_INDEX:
+            raise FormatError("oversized stored page")
+        if self.scans and self.first <= start < end <= self.stop:
+            stored = self._scan_range(start, end)
+        else:
+            stored = self.source.read(start + self.base, end - start)
+        if digest:
+            check_sha(stored, digest)
+        return decompress(self.crypto.open(stored, self.aad), MAX_INDEX)
 
 
 def _footer(raw, header, identity, end, work):
@@ -132,7 +181,7 @@ class Reader(Tree):
     def close(self):
         if not self._closed:
             self._closed = True
-            self._cache = self._index = self._passcode = self._crypto = None
+            self._cache = self._index = self._passcode = self._crypto = self._pages = None
             self._children.clear()
             self._source.close()
 
@@ -143,8 +192,8 @@ class Reader(Tree):
             return self._index
         src = self._source
         with src.lock():
-            head = src.read(0, 32)
-            if head[:20] == b"TreePack" + bytes(4) + b"\x04" + bytes(7):
+            head = src.header()
+            if len(head) == 32 and head[:20] == b"TreePack" + bytes(4) + b"\x04" + bytes(7):
                 head += src.read(32, HEADER_SIZE - 32)
             info = _core.header(head)
             version = info["version"]
@@ -155,7 +204,9 @@ class Reader(Tree):
                     raise ValueError("v4 callback requires size")
                 if src.size < HEADER_SIZE + FOOTER_SIZE + 1:
                     raise FormatError("truncated v4 archive")
-                prefetch = min(src.size - HEADER_SIZE, 16384 if src.remote else FOOTER_SIZE)
+                prefetch = min(
+                    src.size - HEADER_SIZE, (8192 + FOOTER_SIZE) if src.remote else FOOTER_SIZE
+                )
                 tail = src.read(src.size - prefetch, prefetch)
                 self._footer = _footer(
                     tail[-FOOTER_SIZE:], head, info["id"], src.size, info["work"]
@@ -173,13 +224,20 @@ class Reader(Tree):
             else:
                 if info["size"] > MAX_INDEX:
                     raise FormatError("oversized root")
-                crypto = Crypto(src.read(32, 40) if info["encrypted"] else b"", self._passcode)
-                stored = src.read(info["start"], info["size"])
+                params = b""
+                if info["encrypted"]:
+                    params = head[32:72] if len(head) >= 72 else src.read(32, 40)
+                crypto = Crypto(params, self._passcode)
+                prefix = (
+                    head[info["start"] : info["start"] + info["size"]] if len(head) != 32 else b""
+                )
+                stored = prefix + src.read(info["start"] + len(prefix), info["size"] - len(prefix))
                 aad = b"treepack-v3-meta"
                 base, limit = info["start"] + info["size"], 0
             packed = decompress(crypto.open(stored, aad), MAX_INDEX)
             index = _core.Index(packed, version, limit, info["encrypted"])
-            index.set_loader(partial(_page, src, crypto, version, base))
+            self._pages = _Pages(src, crypto, version, base, index.pages_start, limit)
+            index.set_loader(self._pages)
             self._crypto, self._index, self._base = crypto, index, base
             self._passcode = None
             return index
@@ -240,15 +298,35 @@ class Reader(Tree):
         return [Entry(*pair) for pair in self._ensure().list(path, False)]
 
     def walk(self):
-        return (Entry(*pair) for pair in self._ensure().list("", True))
+        index = self._ensure()
+        with self._pages.scan():
+            entries = index.list("", True)
+        return (Entry(*pair) for pair in entries)
+
+    @property
+    def files(self):
+        index = self._ensure()
+        with self._pages.scan():
+            return index.files()
+
+    def resolve_tree(self, *, resolve_refs=False):
+        if resolve_refs:
+            return super().resolve_tree(resolve_refs=True)
+        index = self._ensure()
+        with self._pages.scan():
+            return index.resolve_tree()
 
     @property
     def inline_values(self):
-        return [(p, self.stat(p)["value"]) for p, t in self.walk() if t == "value"]
+        index = self._ensure()
+        with self._pages.scan():
+            return index.select(True)
 
     @property
     def refs(self):
-        return [e for e in self.walk() if e.type in ("external_ref", "treepack_ref")]
+        index = self._ensure()
+        with self._pages.scan():
+            return [Entry(*pair) for pair in index.select(False)]
 
     def blob_info(self, path):
         entry = self.stat(path)
@@ -262,82 +340,85 @@ class Reader(Tree):
             "original_size": entry.get("original_size", e - s),
         }
 
-    def _stored(self, entry):
-        s, e = entry["range"]
-        if e - s > self.max_file_size + (8 << 20):
+    def _stored(self, key, data=None):
+        start, end, _, _, digest = key
+        if end - start > self.max_file_size + (8 << 20):
             raise FormatError("stored file exceeds read limit")
-        stored = self.load_bytes(self._base + s, self._base + e)
-        if self._footer and "stored_sha256" in entry:
-            check_sha(stored, entry["stored_sha256"])
-        return stored
+        if data is None:
+            data = self._source.read_blob(self._base + start, end - start)
+        if digest:
+            check_sha(data, digest)
+        return data
 
     def read_stored(self, path):
         """Exact on-disk bytes, including any encryption envelope."""
-        entry = self.stat(path)
-        return self._stored(entry) if entry and entry["type"] == "file_blob" else None
+        key = self._ensure().content(path)
+        return self._stored(key) if isinstance(key, tuple) else None
 
-    def _raw(self, entry):
-        return self._crypto.open(
-            self._stored(entry), b"treepack-v4-file" if self._footer else b"treepack-v3-blob"
-        )
+    def _raw(self, key, stored=None):
+        data = self._stored(key, stored)
+        if not self._crypto.info:
+            return data
+        return self._crypto.open(data, b"treepack-v4-file" if self._footer else b"treepack-v3-blob")
 
     def read_raw_blob(self, path):
         """Return a decrypted block, keeping its compression frame."""
-        entry = self.stat(path)
-        return self._raw(entry) if entry and entry["type"] == "file_blob" else None
+        key = self._ensure().content(path)
+        return self._raw(key) if isinstance(key, tuple) else None
 
     def clear_cache(self):
-        self._cache = None
         if self._index is not None:
             self._index.clear_cache()
+        self._cache = None
+        self._source.clear_cache()
 
     def read_range(self, path, start, end):
         """Read decoded [start, end). A partial uncompressed read has no whole-file checksum."""
         if not 0 <= start <= end or end - start > self.max_file_size:
             raise ValueError("invalid file range")
-        entry = self.stat(path)
-        if entry is None or entry["type"] != "file_blob":
+        key = self._ensure().content(path)
+        if not isinstance(key, tuple):
             return None
-        if self.is_encrypted or entry["compressed"]:
-            data = self._file(entry)
+        left, right, compressed, _, _ = key
+        if self._crypto.info or compressed:
+            data = self._file(key)
             if end > len(data):
                 raise ValueError("range outside file")
             return data[start:end]
-        left, right = entry["range"]
         if end > right - left:
             raise ValueError("range outside file")
         if not start and end == right - left:
-            return self._file(entry)
-        return self.load_bytes(self._base + left + start, self._base + left + end)
+            return self._file(key)
+        return self._source.read(self._base + left + start, end - start)
 
-    def _file(self, entry):
-        key = (
-            tuple(entry["range"]),
-            entry["compressed"],
-            entry.get("stored_sha256"),
-            entry.get("original_size"),
-        )
-        if self._cache and key == self._cache[0]:
+    def _file(self, key, stored=None):
+        if stored is None and self._cache and key == self._cache[0]:
             return self._cache[1]
-        original = entry.get("original_size")
+        _, _, compressed, original, _ = key
         if original is not None and original > self.max_file_size:
             raise FormatError("file exceeds read limit")
-        raw = self._raw(entry)
-        data = decompress(raw, self.max_file_size) if entry["compressed"] else raw
+        raw = self._raw(key, stored)
+        data = decompress(raw, self.max_file_size) if compressed else raw
         if len(data) > self.max_file_size or (self._footer and len(data) != original):
             raise IntegrityError("wrong decoded file size")
-        if len(data) <= (8 << 20) and not self._source.remote:
+        if (
+            stored is None
+            and len(data) <= (8 << 20)
+            and not self._source.remote
+            and (key[4] or not self._footer)
+        ):
             self._cache = (key, data)
         return data
 
     def read_file(self, path, *, follow_symlink=False):
+        index = self._ensure()
         for hop in range(41):
-            entry = self.stat(path)
+            entry = index.content(path)
+            if isinstance(entry, tuple):
+                return self._file(entry)
             if not entry:
                 return None
             tag = entry["type"]
-            if tag == "file_blob":
-                return self._file(entry)
             if tag == "value":
                 return entry["value"].encode()
             if tag != "symlink":
@@ -421,19 +502,37 @@ class Reader(Tree):
         ):
             raise IntegrityError("legacy archive length mismatch")
         self.clear_cache()
-        count = 0
-        for path, tag in self.walk():
-            if tag == "file_blob":
-                entry = self.stat(path)
-                if decode and (self.is_encrypted or entry["compressed"]):
-                    self._file(entry)
+        with self._pages.scan():
+            blocks = self._index.blocks()
+        limit = 1 << 20
+        i = 0
+        while i < len(blocks):
+            start, end, compressed, _, digest = blocks[i]
+            if end - start > limit:
+                if decode and (self._crypto.info or compressed):
+                    self._file(blocks[i])
                 else:
-                    s, e = entry["range"]
-                    sha = hashlib.sha256()
-                    for offset in range(s, e, 1 << 20):
-                        sha.update(self._source.read(self._base + offset, min(e - offset, 1 << 20)))
-                    if self._footer and "stored_sha256" in entry:
-                        if sha.hexdigest() != entry["stored_sha256"]:
-                            raise IntegrityError("stored SHA-256 mismatch")
-                count += 1
-        return count
+                    sha = hashlib.sha256() if digest else None
+                    for offset in range(start, end, limit):
+                        chunk = self._source.read(self._base + offset, min(end - offset, limit))
+                        if sha:
+                            sha.update(chunk)
+                    if sha and sha.digest() != digest:
+                        raise IntegrityError("stored SHA-256 mismatch")
+                i += 1
+                continue
+            # Coalesce adjacent live bytes, still authenticating each file.
+            j = i + 1
+            while j < len(blocks) and blocks[j][0] == end and blocks[j][1] - start <= limit:
+                end = blocks[j][1]
+                j += 1
+            window = memoryview(self._source.read(self._base + start, end - start))
+            for pos in range(i, j):
+                left, right, compressed, _, digest = blocks[pos]
+                data = window[left - start : right - start]
+                if decode and (self._crypto.info or compressed):
+                    self._file(blocks[pos], data)
+                elif digest:
+                    check_sha(data, digest)
+            i = j
+        return len(blocks)

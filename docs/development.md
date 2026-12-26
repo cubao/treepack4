@@ -22,6 +22,7 @@ Windows 可用 `.venv\Scripts\Activate.ps1`。修改 C++ 后重新运行 `python
 | 路径 | 职责 |
 | --- | --- |
 | [cpp/format.cpp](../cpp/format.cpp)、[cpp/metadata.cpp](../cpp/metadata.cpp) | 识别版本、读写头尾、验证整数范围、解析 MessagePack |
+| [cpp/decode.cpp](../cpp/decode.cpp)、[cpp/encode.cpp](../cpp/encode.cpp) | 解析层次索引和旧版描述，组织 v4 目录页、分片和根记录 |
 | [cpp/index.cpp](../cpp/index.cpp) | 旧版条目归一化、分片定位、延迟加载、路径编辑和目录页复用 |
 | [cpp/bindings.cpp](../cpp/bindings.cpp) | nanobind 类型转换、索引加载和保存回调 |
 | [reader.py](../src/treepack4/reader.py)、[writer.py](../src/treepack4/writer.py) | 数据源、快照选择、事务、落盘同步、恢复和按区间整理 |

@@ -1,9 +1,10 @@
 #include "core.hpp"
+#include <algorithm>
 #include <cmath>
+#include <memory>
 #include <nanobind/nanobind.h>
-#include <nanobind/stl/pair.h>
 #include <nanobind/stl/string.h>
-#include <nanobind/stl/vector.h>
+#include <nanobind/stl/string_view.h>
 
 namespace nb = nanobind;
 using namespace tp;
@@ -88,6 +89,156 @@ Json native(nb::handle obj, unsigned depth = 0) {
     }
     throw nb::type_error("expected a MessagePack-compatible value");
 }
+
+// Reuse Python field names and type strings throughout a bulk export.
+// The mutable dictionaries and lists remain independent for each call.
+struct Fields {
+    nb::str type{"type"}, range{"range"}, sha{"stored_sha256"}, compressed{"compressed"},
+        size{"original_size"};
+    std::array<nb::str, 8> tags;
+    Fields() {
+        for (size_t i = 0; i < tags.size(); ++i)
+            tags[i] = nb::str(label(static_cast<Kind>(i)));
+    }
+    const nb::str& tag(Kind k) const {
+        return tags[static_cast<unsigned>(k)];
+    }
+};
+
+nb::dict describe(const Node& node, const Fields& fields) {
+    nb::dict result;
+    if (!node.extra.empty())
+        result = nb::cast<nb::dict>(python(node.extra));
+    result[fields.type] = fields.tag(node.kind);
+    if (node.kind == Kind::Page || node.kind == Kind::File) {
+        nb::list bounds;
+        bounds.append(node.start);
+        bounds.append(node.end);
+        result[fields.range] = bounds;
+        if (node.has_digest)
+            result[fields.sha] = hex(node.sha());
+        if (node.kind == Kind::File) {
+            result[fields.compressed] = node.compressed;
+            if (node.has_size)
+                result[fields.size] = node.original;
+        }
+    }
+    return result;
+}
+
+nb::list list_entries(const Index& index, View path, bool recursive) {
+    Fields fields;
+    nb::list results;
+    index.visit(path, recursive, [&](const Entry& e) {
+        results.append(nb::make_tuple(e.path, fields.tag(e.node.kind)));
+    });
+    return results;
+}
+
+nb::list select_entries(const Index& index, bool values) {
+    Fields fields;
+    nb::list results;
+    index.visit("", true, [&](const Entry& e) {
+        if (values && e.node.kind == Kind::Value)
+            results.append(nb::make_tuple(e.path, python(e.node.extra.at("value"))));
+        if (!values && (e.node.kind == Kind::Mount || e.node.kind == Kind::External))
+            results.append(nb::make_tuple(e.path, fields.tag(e.node.kind)));
+    });
+    return results;
+}
+
+nb::tuple file_info(const Node* node) {
+    return nb::make_tuple(node->start, node->end, node->compressed,
+                          node->has_size ? nb::cast(node->original) : nb::none(),
+                          as_bytes(node->sha()));
+}
+
+nb::object content(const Index& index, View path) {
+    auto node = index.find(path);
+    if (!node)
+        return nb::none();
+    if (node->kind != Kind::File)
+        return describe(*node, Fields{});
+    return file_info(node);
+}
+
+nb::list blocks(const Index& index) {
+    std::vector<const Node*> ordered;
+    index.visit("", true, [&](const Entry& e) {
+        if (e.node.kind == Kind::File)
+            ordered.push_back(&e.node);
+    });
+    auto order = [](const Node* a, const Node* b) { return a->start < b->start; };
+    if (!std::is_sorted(ordered.begin(), ordered.end(), order))
+        std::sort(ordered.begin(), ordered.end(), order);
+    nb::list result;
+    for (auto node : ordered)
+        result.append(file_info(node));
+    return result;
+}
+
+nb::list files(const Index& index) {
+    nb::list results;
+    index.visit("", true, [&](const Entry& e) {
+        if (e.node.listed_file())
+            results.append(nb::cast(e.path));
+    });
+    return results;
+}
+
+nb::dict resolve_tree(const Index& index) {
+    Fields fields;
+    std::vector<nb::dict> dirs(1);
+    index.visit("", true, [&](const Entry& e) {
+        dirs.resize(e.depth + 1);
+        auto key = nb::cast(e.name);
+        if (e.node.directory()) {
+            nb::dict child;
+            dirs.back()[key] = child;
+            dirs.push_back(std::move(child));
+        } else
+            dirs.back()[key] = describe(e.node, fields);
+    });
+    return dirs.front();
+}
+
+void put_blob(Index& index, const std::string& path, Size start, Size end, bool compressed,
+              Size original, nb::bytes digest, nb::handle attrs) {
+    Node node;
+    node.kind = Kind::File;
+    node.start = start;
+    node.end = end;
+    node.has_size = true;
+    node.original = original;
+    node.compressed = compressed;
+    node.set_sha(view(digest));
+    if (!attrs.is_none()) {
+        node.extra = native(attrs);
+        node.validate_attributes();
+    }
+    index.put(path, std::move(node));
+}
+
+void repack(const Index& index, Index& dest, nb::callable copy, nb::callable missing, Size chunk) {
+    index.repack(
+        dest,
+        [&](Size start, Size end, const std::vector<Node*>& batch) {
+            nb::list items;
+            for (auto* n : batch)
+                items.append(nb::make_tuple(n->end - n->start, as_bytes(n->sha())));
+            auto hashes = nb::cast<nb::list>(copy(start, end, items));
+            size_t i = 0;
+            for (auto* n : batch) {
+                if (!n->has_digest) {
+                    require(i < nb::len(hashes), "missing file digest");
+                    n->set_sha(view(nb::cast<nb::bytes>(hashes[i++])));
+                    require(n->has_digest, "invalid digest");
+                }
+            }
+            require(i == nb::len(hashes), "unexpected file digests");
+        },
+        [&](const std::string& path) { return nb::cast<Size>(missing(path)); }, chunk);
+}
 } // namespace
 
 NB_MODULE(_core, m) {
@@ -105,6 +256,7 @@ NB_MODULE(_core, m) {
                               nb::bytes digest) {
         return as_bytes(footer_prefix(generation, previous, offset, size, view(id), view(digest)));
     });
+    auto fields = std::make_shared<Fields>();
     nb::class_<Index>(m, "Index")
         .def(nb::init<bool>())
         .def("__init__",
@@ -113,27 +265,50 @@ NB_MODULE(_core, m) {
              })
         .def_prop_ro("meta", [](const Index& index) { return python(index.meta()); })
         .def_prop_ro("blob_length", &Index::blob_length)
+        .def_prop_ro("pages_start", &Index::pages_start)
         .def("lookup",
-             [](const Index& index, const std::string& path) { return python(index.lookup(path)); })
-        .def("list", &Index::list)
+             [fields](const Index& index, View path) -> nb::object {
+                 auto* node = index.find(path);
+                 if (!node)
+                     return nb::none();
+                 return describe(*node, *fields);
+             })
+        .def("content", &content)
+        .def("repack", &repack)
+        .def("files", &files)
+        .def("blocks", &blocks)
+        .def("resolve_tree", &resolve_tree)
+        .def("put_blob", &put_blob, nb::arg(), nb::arg(), nb::arg(), nb::arg(), nb::arg(),
+             nb::arg(), nb::arg().none())
+        .def("list", &list_entries)
+        .def("select", &select_entries)
         .def("set_loader",
              [](Index& index, nb::callable cb) {
-                 index.set_loader(
-                     [callback = std::move(cb)](Size start, Size end, const std::string& sha) {
-                         auto result = nb::cast<nb::bytes>(callback(start, end, sha));
-                         return std::string(view(result));
-                     });
+                 index.set_loader([callback = std::move(cb)](Size start, Size end, View sha) {
+                     auto result = nb::cast<nb::bytes>(callback(start, end, as_bytes(sha)));
+                     return std::string(view(result));
+                 });
              })
         .def("set_meta", [](Index& index, nb::dict meta) { index.set_meta(native(meta)); })
         .def("put", [](Index& index, const std::string& path,
-                       nb::dict entry) { index.put(path, native(entry)); })
+                       nb::dict entry) { index.put(path, Node::from_object(native(entry), 4)); })
         .def("mkdir", &Index::mkdir)
         .def("remove", &Index::erase)
         .def("move", &Index::move)
         .def("encode",
-             [](Index& index, nb::callable cb, Size budget) {
+             [](Index& index, nb::callable cb, Size budget, Size pages_start) {
                  return as_bytes(index.encode(
-                     [&cb](const Bytes& page) { return native(cb(as_bytes(page))); }, budget));
+                     [&cb](const Bytes& page) {
+                         auto result = nb::cast<nb::tuple>(cb(as_bytes(page)));
+                         require(nb::len(result) == 3, "invalid stored page");
+                         Node ref;
+                         ref.kind = Kind::Page;
+                         ref.start = nb::cast<Size>(result[0]);
+                         ref.end = nb::cast<Size>(result[1]);
+                         ref.set_sha(view(nb::cast<nb::bytes>(result[2])));
+                         return ref;
+                     },
+                     budget, pages_start));
              })
         .def("clear_cache", &Index::clear_cache);
 }

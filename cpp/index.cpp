@@ -1,29 +1,23 @@
 #include "core.hpp"
 #include <algorithm>
 #include <limits>
-#include <tuple>
 
 namespace tp {
 namespace {
-constexpr auto unbounded = std::numeric_limits<Size>::max();
+// A Python callback may call back into the same instance or release the GIL.
+// Borrowed nodes must survive until the enclosing operation has finished.
+struct Borrow {
+    unsigned& active;
+    explicit Borrow(unsigned& count) : active(count) {
+        ++active;
+    }
+    ~Borrow() {
+        --active;
+    }
+    Borrow(const Borrow&) = delete;
+    Borrow& operator=(const Borrow&) = delete;
+};
 
-Json directory() {
-    return {{"type", "dir"}, {"index", Json::object()}};
-}
-const std::string& kind(const Json& entry) {
-    require(entry.is_object() && entry.contains("type") && entry.at("type").is_string(),
-            "missing node type");
-    return entry.at("type").get_ref<const std::string&>();
-}
-bool is_dir(const Json& node) {
-    const auto& tag = kind(node);
-    return tag == "dir" || tag == "pages" || tag == "dir_index_ref";
-}
-void check_name(const std::string& name) {
-    require(!name.empty() && name != "." && name != ".." && name.find('/') == std::string::npos &&
-                name.find('\0') == std::string::npos,
-            "invalid path component");
-}
 Path edit_path(const std::string& path) {
     auto parts = split(path);
     if (parts.empty())
@@ -32,369 +26,406 @@ Path edit_path(const std::string& path) {
         check_name(p);
     return parts;
 }
-const std::string& digest(const Json& node) {
-    const auto& d = node.at("stored_sha256").get_ref<const std::string&>();
-    require(d.size() == 64 && d.find_first_not_of("0123456789abcdef") == std::string::npos,
-            "invalid stored SHA-256");
-    return d;
-}
 template <typename T>
-auto& select(T& pages, const std::string& key) {
-    using Map = std::conditional_t<std::is_const_v<T>, const Json::object_t, Json::object_t>;
-    auto& fields = pages.template get_ref<Map&>();
-    auto iter = fields.upper_bound(key);
-    require(iter != fields.begin(), "missing initial page bound");
-    return std::prev(iter)->second;
+auto& select(T& dir, View key) {
+    auto it = dir.children.upper_bound(key);
+    require(it != dir.children.begin(), "missing initial page bound");
+    return std::prev(it)->second;
 }
 } // namespace
 
-Index::Index(bool encrypted) : meta_(Json::object()), root_(directory()), encrypted_(encrypted) {}
-
-Index::Index(View raw, unsigned version, Size limit, bool encrypted)
-    : version_(version), encrypted_(encrypted) {
-    auto record = unpack(raw);
-    require(record.is_object() && record.contains("meta") && record["meta"].is_object(),
-            "invalid root metadata");
-    meta_ = std::move(record["meta"]);
-    if (version == 4) {
-        require(record.contains("tree"), "missing tree");
-        root_ = std::move(record["tree"]);
-        require(kind(root_) == "dir" || kind(root_) == "pages", "invalid root directory");
-    } else {
-        require(version >= 1 && version <= 3 && record.contains("index") &&
-                    record.contains("blob_length"),
-                "invalid legacy root");
-        blob_length_ = number(record["blob_length"]);
-        root_ = std::move(record["index"]);
-        limit = blob_length_;
-    }
-    normalize(root_, limit, 0);
-    require(is_dir(root_), "not a directory root");
+const char* label(Kind kind) {
+    constexpr const char* tags[] = {"dir",   "dir",     "dir_index_ref", "file_blob",
+                                    "value", "symlink", "treepack_ref",  "external_ref"};
+    return tags[static_cast<unsigned>(kind)];
 }
 
-void Index::validate_leaf(const Json& node, Size limit) const {
-    const auto& tag = kind(node);
-    const auto text = [&](const char* key) {
-        require(node.contains(key) && node.at(key).is_string(), "missing string field");
+void check_name(View name) {
+    require(!name.empty() && name != "." && name != ".." && name.find('/') == View::npos &&
+                name.find('\0') == View::npos,
+            "invalid path component");
+}
+
+std::string hex(View binary) {
+    constexpr char digits[] = "0123456789abcdef";
+    std::string result(binary.size() * 2, '0');
+    std::size_t pos = 0;
+    for (unsigned char byte : binary) {
+        result[pos++] = digits[byte >> 4];
+        result[pos++] = digits[byte & 15];
+    }
+    return result;
+}
+
+std::string unhex(View text) {
+    require(text.size() == 64, "invalid digest length");
+    auto digit = [](char ch) {
+        if (ch >= '0' && ch <= '9')
+            return ch - '0';
+        require(ch >= 'a' && ch <= 'f', "invalid digest");
+        return ch - 'a' + 10;
     };
+    std::string out(32, '\0');
+    for (size_t i = 0; i < 32; ++i)
+        out[i] = static_cast<char>(digit(text[2 * i]) * 16 + digit(text[2 * i + 1]));
+    return out;
+}
+
+void Node::set_sha(View bytes) {
+    require(bytes.empty() || bytes.size() == digest.size(), "invalid digest length");
+    has_digest = !bytes.empty();
+    if (has_digest)
+        std::copy(bytes.begin(), bytes.end(), digest.begin());
+}
+
+void Node::validate_attributes() const {
+    require(extra.is_object(), "invalid attributes");
+    for (auto field : {"type", "range", "stored_sha256", "compressed", "original_size"})
+        require(!extra.contains(field), "reserved file attribute");
+}
+
+void Node::validate(unsigned version, Size limit, bool encrypted) const {
+    if (kind != Kind::File && kind != Kind::Page)
+        return;
+    require(start <= end && end <= limit, "out-of-bounds block");
+    require(kind == Kind::File || start != end, "empty directory page");
+    if (version != 4)
+        return;
+    require(start >= header_size, "range inside header");
+    require(has_digest || (kind == Kind::File && !encrypted), "invalid stored digest");
+    if (encrypted)
+        require(end - start >= 28, "truncated sealed block");
+    if (kind == Kind::File) {
+        require(has_size, "missing original size");
+        require(compressed || original == end - start - (encrypted ? 28 : 0),
+                "wrong raw file length");
+        require(!compressed || end - start > (encrypted ? 28u : 0u), "empty compressed file");
+    }
+}
+
+Node Node::from_object(Json item, unsigned version) {
+    require(item.is_object(), "invalid entry");
+    auto text = [&](const char* key) -> const std::string& {
+        auto it = item.find(key);
+        require(it != item.end() && it->is_string(), "missing string field");
+        return it->get_ref<const std::string&>();
+    };
+    Node n;
+    const auto& tag = text("type");
     if (tag == "file_blob" || tag == "dir_index_ref") {
-        const auto [s, e] = range(node);
-        require((version_ != 4 || s >= header_size) && e <= limit, "out-of-bounds block");
-        const bool file = tag == "file_blob";
-        require(file || e != s, "empty directory page");
-        if (version_ == 4) {
-            if (!file || encrypted_ || node.contains("stored_sha256")) {
-                text("stored_sha256");
-                digest(node);
+        n.kind = tag == "file_blob" ? Kind::File : Kind::Page;
+        auto [s, e] = range(item);
+        n.start = s;
+        n.end = e;
+        if (version == 4 && item.contains("stored_sha256"))
+            n.set_sha(unhex(text("stored_sha256")));
+        if (n.kind == Kind::File) {
+            if (item.contains("compressed")) {
+                require(item["compressed"].is_boolean(), "invalid compression flag");
+                n.compressed = item["compressed"].get<bool>();
+            } else {
+                require(version != 4, "missing compression flag");
+                n.compressed = true;
             }
-            if (encrypted_)
-                require(e - s >= 28, "truncated sealed block");
-            if (file)
-                require(node.contains("compressed") && node.contains("original_size"),
-                        "missing file information");
-        }
-        if (file) {
-            require(!node.contains("compressed") || node.at("compressed").is_boolean(),
-                    "invalid compression flag");
-            if (node.contains("original_size")) {
-                const auto length = number(node.at("original_size"));
-                if (version_ == 4 && !node.at("compressed").get<bool>())
-                    require(length == e - s - (encrypted_ ? 28 : 0), "wrong raw file length");
+            if (version == 1)
+                n.compressed = true;
+            if (item.contains("original_size")) {
+                n.original = number(item["original_size"]);
+                n.has_size = true;
             }
+            item.erase("compressed");
+            item.erase("original_size");
         }
-    } else if (tag == "symlink")
-        text("target");
-    else if (tag == "value")
+        item.erase("range");
+        item.erase("stored_sha256");
+    } else if (tag == "value") {
+        n.kind = Kind::Value;
         text("value");
-    else if (tag == "treepack_ref" || tag == "external_ref") {
+    } else if (tag == "symlink") {
+        n.kind = Kind::Link;
+        text("target");
+    } else if (tag == "treepack_ref" || tag == "external_ref") {
+        n.kind = tag == "treepack_ref" ? Kind::Mount : Kind::External;
         text("ref");
         text("backend");
-        if (tag == "external_ref") {
-            require(node.contains("original_size"), "missing external size");
-            number(node.at("original_size"));
+        if (n.kind == Kind::External) {
+            require(item.contains("original_size"), "missing external size");
+            number(item["original_size"]);
         }
     } else
-        throw FormatError("unknown node type");
+        throw FormatError("unknown entry type");
+    item.erase("type");
+    if (!item.empty())
+        n.extra = std::move(item);
+    return n;
 }
 
-void Index::normalize(Json& node, Size limit, unsigned depth) const {
-    require(depth <= max_depth, "directory nesting limit exceeded");
-    if (version_ != 4) {
-        if (node.is_string()) {
-            auto value = std::move(node);
-            node = {{"type", "value"}, {"value", std::move(value)}};
-            return;
-        }
-        require(node.is_object(), "invalid legacy directory");
-        if (!node.contains("type") || !node.at("type").is_string()) {
-            auto entries = std::move(node);
-            node = directory();
-            node["index"] = std::move(entries);
-        } else if (kind(node) == "file_blob") {
-            if (version_ == 1 || !node.contains("compressed"))
-                node["compressed"] = true;
-        }
-    }
-    const auto& tag = kind(node);
-    if (tag != "dir" && tag != "pages") {
-        validate_leaf(node, limit);
-        return;
-    }
-    require(node.contains("index") && node["index"].is_object(), "invalid directory index");
-    auto& children = node["index"];
-    const bool branches = tag == "pages";
-    require(!branches || (version_ == 4 && children.contains("")), "invalid page bounds");
-    for (auto& [key, entry] : children.items()) {
-        if (version_ == 4 && (!branches || !key.empty()))
-            check_name(key);
-        if (branches)
-            require(kind(entry) == "dir_index_ref", "expected page reference");
-        normalize(entry, limit, branches ? depth : depth + 1);
-    }
+Index::Index(bool encrypted) : encrypted_(encrypted) {
+    record_.meta = Json::object();
 }
 
-const Json& Index::resolve(const Json& dir) const {
-    if (kind(dir) != "dir_index_ref")
-        return dir;
-    auto bounds = range(dir);
-    std::string sha = version_ == 4 ? digest(dir) : "";
-    auto found = cache_.find(bounds);
-    if (found == cache_.end()) {
+Index::Index(View raw, unsigned version, Size limit, bool encrypted)
+    : record_(decode_root(raw, version, limit, encrypted)), version_(version),
+      encrypted_(encrypted) {}
+
+void Index::check_idle() const {
+    if (active_)
+        throw std::runtime_error("index is in use by an active operation");
+}
+
+const Node& Index::resolve(const Node& node) const {
+    if (node.kind != Kind::Page)
+        return node;
+    const auto bounds = std::make_pair(node.start, node.end);
+    auto it = cache_.find(bounds);
+    if (it == cache_.end()) {
         require(bool(loader_), "missing index source");
-        const auto [s, e] = bounds;
-        auto loaded = unpack(loader_(s, e, sha));
-        normalize(loaded, version_ == 4 ? s : blob_length_, 0);
-        require(kind(loaded) == "dir" || kind(loaded) == "pages", "page is not a directory");
-        found = cache_.emplace(bounds, std::make_pair(sha, std::move(loaded))).first;
+        Borrow borrow(active_);
+        auto raw = loader_(node.start, node.end, node.sha());
+        auto child = decode_page(raw, version_, version_ == 4 ? node.start : record_.blob_length,
+                                 encrypted_, record_.pages_start);
+        it =
+            cache_.emplace(bounds, std::make_pair(std::string(node.sha()), std::move(child))).first;
     }
-    require(sha == found->second.first, "conflicting page digests");
-    return found->second.second;
+    require(it->second.first == node.sha(), "conflicting page digests");
+    return it->second.second;
 }
 
-const Json* Index::find(const Path& parts) const {
-    auto* node = &root_;
-    unsigned depth = 0;
-    for (const auto& key : parts) {
+// A lookup walks string views of the original path. No temporary vector of
+// components or Python dictionary is needed for a file read.
+const Node* Index::find(View path) const {
+    const Node* node = &record_.tree;
+    unsigned depth = 0, pages = 0;
+    while (!path.empty()) {
+        auto pos = path.find('/');
+        auto part = path.substr(0, pos);
+        path.remove_prefix(pos == View::npos ? path.size() : pos + 1);
+        if (part.empty())
+            continue;
+        require(++depth <= max_depth, "path too deep");
+        if (!node)
+            continue;
         node = &resolve(*node);
-        while (kind(*node) == "pages") {
-            require(++depth <= max_depth, "too many pages");
-            node = &resolve(select(node->at("index"), key));
+        while (node->kind == Kind::Pages) {
+            require(++pages <= max_depth, "too many pages");
+            node = &resolve(select(*node, part));
         }
-        if (kind(*node) != "dir")
-            return nullptr;
-        auto& entries = node->at("index");
-        auto it = entries.find(key);
-        if (it == entries.end())
-            return nullptr;
-        node = &*it;
+        if (node->kind != Kind::Dir) {
+            node = nullptr;
+            continue;
+        }
+        auto it = node->children.find(part);
+        node = it == node->children.end() ? nullptr : &it->second;
     }
     return node;
 }
 
-Json Index::lookup(const std::string& path) const {
-    const auto* entry = find(split(path));
-    if (!entry)
-        return nullptr;
-    if (kind(*entry) == "dir" || kind(*entry) == "pages")
-        return Json{{"type", "dir"}};
-    return *entry;
-}
-
-void Index::visit(const Json& input, Named& output, const std::string& prefix, bool recursive,
-                  unsigned depth, unsigned page_depth, const std::string& lo,
-                  const std::string& hi) const {
-    require(page_depth <= max_depth, "page nesting limit exceeded");
-    const auto& node = resolve(input);
-    if (!is_dir(node))
-        return;
-    const auto& entries = node.at("index");
-    bool pages = kind(node) == "pages";
-    for (auto it = entries.begin(); it != entries.end(); ++it) {
-        const auto& key = it.key();
-        if (pages) {
+void Index::traverse(const Node& input, std::string& path, bool recursive, unsigned depth,
+                     unsigned pages, View lo, View hi, Size& count, const Visit& emit) const {
+    require(pages <= max_depth, "page nesting limit exceeded");
+    const auto& dir = resolve(input);
+    const auto& children = dir.children;
+    if (dir.kind == Kind::Pages) {
+        for (auto it = children.begin(); it != children.end(); ++it) {
             auto next = std::next(it);
-            const auto& upper = next == entries.end() ? hi : next.key();
-            const auto& lower = key.empty() ? lo : key;
+            View lower = it->first.empty() ? lo : View(it->first);
+            View upper = next == children.end() ? hi : View(next->first);
             require(lower >= lo && (hi.empty() || upper <= hi) && (upper.empty() || lower < upper),
                     "bad nested page bounds");
-            visit(*it, output, prefix, recursive, depth, page_depth + 1, lower, upper);
-            continue;
+            traverse(it->second, path, recursive, depth, pages + 1, lower, upper, count, emit);
         }
+        return;
+    }
+    const auto prefix = path.size();
+    for (const auto& [name, node] : children) {
         require(depth < max_depth, "directory nesting limit exceeded");
-        require(key >= lo && (hi.empty() || key < hi), "name outside page bounds");
-        auto path = prefix + key;
-        auto& type = kind(*it);
-        require(output.size() < 8'000'000, "too many directory entries");
-        output.emplace_back(path, type == "pages" ? "dir" : type);
-        if (recursive && is_dir(*it))
-            visit(*it, output, path + "/", true, depth + 1, page_depth, "", "");
+        require(name >= lo && (hi.empty() || name < hi), "name outside page bounds");
+        require(++count <= max_items, "too many directory entries");
+        path.append(name);
+        emit({path, name, node, depth});
+        if (recursive && node.directory()) {
+            path.push_back('/');
+            traverse(node, path, true, depth + 1, pages, "", "", count, emit);
+        }
+        path.resize(prefix);
     }
 }
-Named Index::list(const std::string& path, bool recursive) const {
-    Named entries;
-    auto* node = find(split(path));
-    if (node)
-        visit(*node, entries, "", recursive, 0, 0, "", "");
-    return entries;
-}
-} // namespace tp
 
-namespace tp {
+void Index::visit(View path, bool recursive, const Visit& emit) const {
+    Borrow borrow(active_);
+    auto* node = find(path);
+    if (!node)
+        return;
+    std::string prefix;
+    Size count = 0;
+    traverse(*node, prefix, recursive, 0, 0, "", "", count, emit);
+}
 void Index::set_meta(Json meta) {
+    check_idle();
     if (!meta.is_object())
         throw std::invalid_argument("meta must be a mapping");
-    meta_ = std::move(meta);
+    record_.meta = std::move(meta);
 }
 
-Json& Index::bucket(Json& dir, const std::string& key) {
-    Json* node = &dir;
-    for (unsigned depth = 0; depth <= max_depth; ++depth) {
-        if (kind(*node) == "dir_index_ref")
+Node::Children& Index::bucket(Node& dir, const std::string& key) {
+    Node* node = &dir;
+    for (unsigned d = 0; d <= max_depth; ++d) {
+        if (node->kind == Kind::Page)
             *node = resolve(*node);
-        if (kind(*node) == "dir")
-            return node->at("index");
-        if (kind(*node) != "pages")
+        if (node->kind == Kind::Dir)
+            return node->children;
+        if (node->kind != Kind::Pages)
             throw std::invalid_argument("path crosses a non-directory");
-        node = &select(node->at("index"), key);
+        node = &select(*node, key);
     }
     throw FormatError("page depth limit exceeded");
 }
-
-Json& Index::mutable_directory(const Path& path, std::size_t count, bool create) {
-    Json* current = &root_;
-    for (std::size_t i = 0; i < count; ++i) {
+Node& Index::mutable_directory(const Path& path, std::size_t count, bool create) {
+    Node* current = &record_.tree;
+    for (size_t i = 0; i < count; ++i) {
         auto& entries = bucket(*current, path[i]);
-        if (!entries.contains(path[i])) {
-            if (!create)
-                throw std::out_of_range("missing directory");
-            entries[path[i]] = directory();
-        }
-        current = &entries.at(path[i]);
-        if (!is_dir(*current))
+        auto it = create ? entries.try_emplace(path[i]).first : entries.find(path[i]);
+        if (it == entries.end())
+            throw std::out_of_range("missing directory");
+        current = &it->second;
+        if (!current->directory())
             throw std::invalid_argument("not a directory");
     }
     return *current;
 }
-
 void Index::mkdir(const std::string& path) {
+    check_idle();
     auto parts = edit_path(path);
     mutable_directory(parts, parts.size(), true);
 }
-
-void Index::put(const std::string& path, Json entry) {
+void Index::put(const std::string& path, Node entry) {
+    check_idle();
     auto parts = edit_path(path);
-    if (is_dir(entry))
+    if (entry.directory())
         throw std::invalid_argument("use mkdir for directories");
-    validate_leaf(entry, unbounded);
+    entry.validate(4, std::numeric_limits<Size>::max(), encrypted_);
     auto& parent = mutable_directory(parts, parts.size() - 1, true);
     auto& entries = bucket(parent, parts.back());
-    if (entries.contains(parts.back()) && is_dir(entries.at(parts.back())))
-        throw std::invalid_argument("remove directory before replacing it");
-    entries[parts.back()] = std::move(entry);
+    auto [it, inserted] = entries.try_emplace(parts.back(), std::move(entry));
+    if (!inserted) {
+        if (it->second.directory())
+            throw std::invalid_argument("remove directory before replacing it");
+        it->second = std::move(entry);
+    }
 }
-
 void Index::erase(const std::string& path, bool recursive) {
+    check_idle();
     auto parts = edit_path(path);
-    auto* entry = find(parts);
+    auto* entry = find(path);
     if (!entry)
         throw std::out_of_range("missing path");
-    if (is_dir(*entry) && !recursive && !list(path, false).empty())
-        throw std::invalid_argument("nonempty directory requires recursive=True");
+    if (entry->directory() && !recursive)
+        visit(path, false, [](const Entry&) {
+            throw std::invalid_argument("nonempty directory requires recursive=True");
+        });
     auto& parent = mutable_directory(parts, parts.size() - 1, false);
     bucket(parent, parts.back()).erase(parts.back());
 }
-
 void Index::move(const std::string& source, const std::string& dest) {
+    check_idle();
     auto from = edit_path(source), to = edit_path(dest);
-    auto* node = find(from);
+    auto* node = find(source);
     if (!node)
         throw std::out_of_range("missing source");
     if (from == to)
         return;
-    if (find(to))
+    if (find(dest))
         throw std::invalid_argument("destination already exists");
     if (to.size() > from.size() && std::equal(from.begin(), from.end(), to.begin()))
         throw std::invalid_argument("destination inside source");
-    if (to.size() > from.size() && is_dir(*node)) {
-        for (const auto& item : list(source, true)) {
-            const auto& path = item.first;
-            require(to.size() + 1 + std::count(path.begin(), path.end(), '/') <= max_depth,
-                    "move exceeds directory nesting limit");
-        }
-    }
-    Json entry = *node;
+    if (to.size() > from.size() && node->directory())
+        visit(source, true, [&](const Entry& e) {
+            require(to.size() + 1 + e.depth <= max_depth, "move exceeds directory nesting limit");
+        });
     auto& parent = mutable_directory(to, to.size() - 1, true);
-    bucket(parent, to.back())[to.back()] = std::move(entry);
-    erase(source, true);
+    auto& target = bucket(parent, to.back());
+    auto& origin = bucket(mutable_directory(from, from.size() - 1, false), from.back());
+    auto handle = origin.extract(from.back());
+    handle.key() = to.back();
+    target.insert(std::move(handle));
 }
 
-// Small subtrees stay inline. Only materialized pages are rebuilt; an opaque
-// dir_index_ref is already a valid pointer into the immutable prefix.
-void Index::freeze(Json& dir, const StorePage& store, Size budget) const {
-    auto& children = dir.at("index");
-    const bool branches = kind(dir) == "pages";
-    std::vector<std::pair<Size, std::string>> candidates;
-    for (auto& [name, child] : children.items()) {
-        if (!is_dir(child) || kind(child) == "dir_index_ref")
-            continue;
-        freeze(child, store, budget);
-        if (branches)
-            child = store(pack(child));
-        else
-            candidates.emplace_back(pack(child).size(), name);
-    }
-    auto size = pack(dir).size();
-    if (size <= budget)
-        return;
-    std::sort(candidates.begin(), candidates.end(), [](const auto& a, const auto& b) {
-        return a.first == b.first ? a.second < b.second : a.first > b.first;
-    });
-    for (const auto& [n, key] : candidates) {
-        if (size <= budget || n <= 160)
-            break;
-        auto& child = children.at(key);
-        child = store(pack(child));
-        size = size - n + pack(child).size();
-    }
-    if (size <= budget)
-        return;
-
-    // Partition by component, not by a hash of the whole path. A lower bound
-    // can survive deletion of the first key. Allow an oversize pair to ensure
-    // progress even when the names themselves are larger than the page target.
-    while (dir.at("index").size() > 2 && pack(dir).size() > budget) {
-        const bool split_branches = kind(dir) == "pages";
-        Json upper = Json::object();
-        Json page = {{"type", kind(dir)}, {"index", Json::object()}};
-        auto& chunk = page.at("index");
-        Size used = 32;
-        std::string lower;
-        for (auto& [key, entry] : dir.at("index").items()) {
-            auto n = pack(key).size() + pack(entry).size();
-            if (chunk.size() >= 2 && used + n > budget) {
-                upper[lower] = store(pack(page));
-                chunk.clear();
-                lower = key;
-                used = 32;
-            }
-            const bool first = chunk.empty();
-            chunk[split_branches && first ? "" : key] = std::move(entry);
-            used += n;
+// Flatten page boundaries in one traversal. Destination map entries have
+// stable addresses, so the physical copy order need not match path order.
+void Index::repack(Index& dest, const Copy& transfer, const MissingSize& missing,
+                   Size chunk) const {
+    require(this != &dest && dest.version_ == 4 && dest.record_.tree.children.empty() &&
+                dest.encrypted_ == encrypted_ && !(version_ == 3 && encrypted_) && chunk,
+            "invalid copy destination");
+    dest.check_idle();
+    Borrow borrow(dest.active_);
+    std::vector<Node*> parents{&dest.record_.tree};
+    std::vector<Node*> blocks;
+    visit("", true, [&](const Entry& e) {
+        if (version_ != 4)
+            check_name(e.name);
+        parents.resize(e.depth + 1);
+        auto& children = parents.back()->children;
+        auto& n = children.emplace_hint(children.end(), e.name, Node{})->second;
+        if (e.node.directory()) {
+            parents.push_back(&n);
+            return;
         }
-        upper[lower] = store(pack(page));
-        dir = Json{{"type", "pages"}, {"index", std::move(upper)}};
+        n = e.node;
+        if (n.kind != Kind::File)
+            return;
+        if (!n.has_size) {
+            n.original = n.compressed ? missing(e.path) : n.end - n.start;
+            n.has_size = true;
+        }
+        blocks.push_back(&n);
+    });
+    auto order = [](const Node* a, const Node* b) {
+        return a->start == b->start ? a->end < b->end : a->start < b->start;
+    };
+    if (!std::is_sorted(blocks.begin(), blocks.end(), order))
+        std::sort(blocks.begin(), blocks.end(), order);
+    std::vector<Node*> batch;
+    Size pos = header_size;
+    for (size_t i = 0; i < blocks.size();) {
+        batch.clear();
+        auto first = i;
+        Size begin = blocks[i]->start, end = begin;
+        while (i < blocks.size() && batch.size() < 8192) {
+            auto* n = blocks[i];
+            if (!batch.empty() && (n->start != end || n->end - begin > chunk))
+                break;
+            batch.push_back(n);
+            end = n->end;
+            ++i;
+            while (i < blocks.size() && blocks[i]->start == n->start && blocks[i]->end == end) {
+                require(blocks[i]->sha() == n->sha(), "conflicting file digests");
+                ++i;
+            }
+        }
+        transfer(begin, end, batch);
+        size_t j = first;
+        for (auto* n : batch) {
+            Size length = n->end - n->start;
+            require(length <= std::numeric_limits<Size>::max() - pos, "archive size overflow");
+            auto start = n->start;
+            auto stop = n->end;
+            do {
+                auto* item = blocks[j++];
+                item->start = pos;
+                item->end = pos + length;
+                if (item != n)
+                    item->set_sha(n->sha());
+                item->validate(4, item->end, encrypted_);
+            } while (j < i && blocks[j]->start == start && blocks[j]->end == stop);
+            pos += length;
+        }
     }
 }
-
-Bytes Index::encode(const StorePage& store, Size target) {
+Bytes Index::encode(const StorePage& store, Size target, Size pages_start) {
     if (version_ != 4 || target < 512 || target > (16u << 20))
         throw std::invalid_argument("invalid v4 page budget");
-    freeze(root_, store, target);
-    // The encoder consumes this index. Do not retain dangling references to
-    // new pages in a reader that is pinned to the old source.
-    Json record = Json::object();
-    record["meta"] = std::move(meta_);
-    record["tree"] = std::move(root_);
-    return pack(record);
+    Borrow borrow(active_);
+    return encode_root(record_.meta, record_.tree, store, target, pages_start);
 }
 } // namespace tp

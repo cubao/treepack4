@@ -110,7 +110,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
     parser.add_argument("--samples", type=int, default=32)
-    parser.add_argument("--page-size", type=int, default=16384)
+    parser.add_argument("--page-size", type=int, default=8192)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="tp4-measure-") as directory:
         print(

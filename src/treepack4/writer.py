@@ -19,7 +19,7 @@ from ._core import FOOTER_SIZE, HEADER_SIZE, FormatError
 from ._source import ConflictError, ImmutableError, file_lock
 from .reader import Reader, _footer
 
-PAGE_SIZE = 16384
+PAGE_SIZE = 8192
 COPY_CHUNK = 1 << 20
 _RESERVED = {"type", "range", "compressed", "original_size", "stored_sha256"}
 
@@ -73,6 +73,7 @@ class Writer:
         _check_level(level)
         self.level, self.page_size = level, page_size
         self._stream, self._crypto = stream, crypto
+        self._compressor = None
         self._done = False
         self.commit = None
         if base is None:
@@ -96,26 +97,6 @@ class Writer:
     def _pos(self):
         return self._base + self._stream.tell()
 
-    def _block(self, data):
-        start = self._pos()
-        self._stream.write(data)
-        return {"range": [start, self._pos()], "stored_sha256": hashlib.sha256(data).hexdigest()}
-
-    def _descriptor(self, path, block, compressed, original_size, attributes=None):
-        extra = dict(attributes or {})
-        if _RESERVED.intersection(extra):
-            raise ValueError("file attributes conflict with reserved fields")
-        self._index.put(
-            path,
-            {
-                **extra,
-                "type": "file_blob",
-                "compressed": compressed,
-                "original_size": original_size,
-                **block,
-            },
-        )
-
     def put_stored(
         self, path, stored: bytes, *, compressed: bool, original_size: int, attributes=None
     ):
@@ -123,7 +104,17 @@ class Writer:
         self._active()
         if not isinstance(stored, bytes):
             raise TypeError("stored data must be bytes")
-        self._descriptor(path, self._block(stored), compressed, original_size, attributes)
+        start = self._pos()
+        self._stream.write(stored)
+        self._index.put_blob(
+            path,
+            start,
+            start + len(stored),
+            compressed,
+            original_size,
+            hashlib.sha256(stored).digest(),
+            attributes,
+        )
 
     def put(self, path, data: bytes, *, compress: bool | None = None, attributes=None):
         """Write bytes. By default keep a compressed frame only when it saves space."""
@@ -133,7 +124,12 @@ class Writer:
         compressed = False
         payload = data
         if compress or (compress is None and len(data) >= 64):
-            candidate = zstd_compress(data, self.level)
+            if self.level == 3:
+                candidate = zstd_compress(data, self.level)
+            else:
+                if self._compressor is None:
+                    self._compressor = zstd.ZstdCompressor(level=self.level)
+                candidate = self._compressor.compress(data)
             if compress or len(candidate) < len(data):
                 compressed = True
                 payload = candidate
@@ -159,12 +155,8 @@ class Writer:
                 while chunk := inp.read(COPY_CHUNK):
                     self._stream.write(chunk)
                     sha.update(chunk)
-                self._descriptor(
-                    path,
-                    {"range": [start, self._pos()], "stored_sha256": sha.hexdigest()},
-                    False,
-                    before.st_size,
-                    attributes,
+                self._index.put_blob(
+                    path, start, self._pos(), False, before.st_size, sha.digest(), attributes
                 )
             else:
                 self.put(path, inp.read(), compress=compress, attributes=attributes)
@@ -224,15 +216,15 @@ class Writer:
         return stored
 
     def _store_page(self, packed):
-        return {
-            "type": "dir_index_ref",
-            **self._block(self._encode_metadata(packed, b"treepack-v4-page")),
-        }
+        data = self._encode_metadata(packed, b"treepack-v4-page")
+        start = self._pos()
+        self._stream.write(data)
+        return start, start + len(data), hashlib.sha256(data).digest()
 
     def _finish(self):
         self._active()
         self._done = True
-        root = self._index.encode(self._store_page, self.page_size)
+        root = self._index.encode(self._store_page, self.page_size, self._pos())
         pos = self._pos()
         stored = self._encode_metadata(
             root, root_aad(self._header, self._generation, self._previous, pos)
@@ -251,7 +243,7 @@ class Writer:
 
     def _close(self):
         self._done = True
-        self._crypto = self._index = self._stream = None
+        self._crypto = self._index = self._stream = self._compressor = None
 
 
 @contextmanager
@@ -326,49 +318,53 @@ def edit(path, *, passcode=None, expected_commit=None, level=3, page_size=PAGE_S
     w.commit = footer[-32:].hex()
 
 
-def _spans(reader, blobs, copying):
-    """Read adjacent live blocks together. Never prefetch across a deleted range."""
-    i = 0
-    while i < len(blobs):
-        start, stop, _ = blobs[i]
-        j = i + 1
-        buf = None
-        if copying:
-            while j < len(blobs):
-                s, e, _ = blobs[j]
-                if s > stop or max(e, stop) - start > COPY_CHUNK:
-                    break
-                stop = max(stop, e)
-                j += 1
-            if j > i:
-                base = reader.blob_offset
-                buf = memoryview(reader.load_bytes(base + start, base + stop))
-        for k in range(i, j):
-            s, e, name = blobs[k]
-            yield s, e, name, None if buf is None else buf[s - start : e - start]
-        i = j
+def _copy_tree(reader, writer):
+    """Copy live spans in physical order. Check files independently, including shared blocks."""
+    start_offset = reader.blob_offset
+    read = reader._source.read
+    write = writer._stream.write
+
+    def transfer(start, end, files):
+        offset = start_offset + start
+        missing = []
+        if end - start > COPY_CHUNK:
+            # A large file is a batch of its own.
+            digest = hashlib.sha256()
+            left = end - start
+            while left:
+                chunk = read(offset, min(left, COPY_CHUNK))
+                digest.update(chunk)
+                write(chunk)
+                offset += len(chunk)
+                left -= len(chunk)
+            expected = files[0][1]
+            if not expected:
+                missing.append(digest.digest())
+            elif digest.digest() != expected:
+                raise IntegrityError("damaged file while copying")
+        else:
+            buf = memoryview(read(offset, end - start))
+            pos = 0
+            for size, expected in files:
+                actual = hashlib.sha256(buf[pos : pos + size]).digest()
+                if not expected:
+                    missing.append(actual)
+                elif actual != expected:
+                    raise IntegrityError("damaged file while copying")
+                pos += size
+            write(buf)
+        return missing
+
+    with reader._pages.scan():
+        reader._ensure().repack(
+            writer._index,
+            transfer,
+            lambda path: _original_size(reader, path, reader.stat(path)),
+            COPY_CHUNK,
+        )
 
 
-def _relocate(reader, writer, entry, buf):
-    """Bounded copy of one stored range, including its nonce and authentication tag."""
-    s, e = entry["range"]
-    old = reader.blob_offset + s
-    remaining = e - s
-    start = writer._pos()
-    sha = hashlib.sha256()
-    while remaining:
-        chunk = buf if buf is not None else reader._source.read(old, min(remaining, COPY_CHUNK))
-        writer._stream.write(chunk)
-        sha.update(chunk)
-        old += len(chunk)
-        remaining -= len(chunk)
-    digest = sha.hexdigest()
-    if reader.version == 4 and "stored_sha256" in entry and digest != entry["stored_sha256"]:
-        raise IntegrityError("damaged file while copying")
-    return {"range": [start, writer._pos()], "stored_sha256": digest}
-
-
-def _original_size(reader, path, entry, buf):
+def _original_size(reader, path, entry):
     if "original_size" in entry:
         return entry["original_size"]
     s, e = entry["range"]
@@ -376,8 +372,6 @@ def _original_size(reader, path, entry, buf):
         return e - s - (28 if reader.is_encrypted else 0)
     if reader.is_encrypted:
         prefix = reader.read_raw_blob(path)[:18]
-    elif buf is not None:
-        prefix = buf[:18]
     else:
         prefix = reader.load_bytes(reader.blob_offset + s, reader.blob_offset + min(e, s + 18))
     try:
@@ -387,48 +381,42 @@ def _original_size(reader, path, entry, buf):
     return size if size >= 0 else len(reader.read_file(path))
 
 
+def _reencode(reader, writer, *, recompress):
+    for path, tag in reader.walk():
+        if tag in ("dir", "dir_index_ref"):
+            writer.mkdir(path)
+            continue
+        entry = reader.stat(path)
+        if tag != "file_blob":
+            writer._index.put(path, entry)
+            continue
+        attrs = {k: v for k, v in entry.items() if k not in _RESERVED}
+        if recompress:
+            writer.put(path, reader.read_file(path), compress=True, attributes=attrs)
+        else:
+            raw = reader.read_raw_blob(path)
+            writer.put_stored(
+                path,
+                writer._crypto.seal(raw, b"treepack-v4-file"),
+                compressed=entry["compressed"],
+                original_size=_original_size(reader, path, entry),
+                attributes=attrs,
+            )
+
+
 def _export(reader, dest, *, work, passcode, level, page_size):
     version = reader.version
     crypto = reader._crypto
     if version == 3 and reader.is_encrypted:
         # A v3 blob has a different AEAD domain. Preserve the frame and re-seal.
         if passcode is None:
-            raise ValueError("encrypted migration requires the document passcode")
+            raise ValueError("exporting encrypted v3 requires the document passcode")
         crypto = Crypto.new(passcode, reader.kdf)
     with _new(dest, crypto, work, 3 if level is None else level, page_size, reader.meta) as w:
-        blobs = []
-        for path, tag in reader.walk():
-            if tag in ("dir", "dir_index_ref"):
-                w.mkdir(path)
-            elif tag == "file_blob":
-                blobs.append((*reader.stat(path)["range"], path))
-            else:
-                w._index.put(path, reader.stat(path))
-        previous = block = None
-        blobs.sort()
-        copying = level is None and not (version == 3 and reader.is_encrypted)
-        for s, e, path, buf in _spans(reader, blobs, copying):
-            entry = reader.stat(path)
-            attrs = {k: v for k, v in entry.items() if k not in _RESERVED}
-            if level is not None:
-                w.put(path, reader.read_file(path), compress=True, attributes=attrs)
-                continue
-            original = _original_size(reader, path, entry, buf)
-            identity = (s, e, entry.get("stored_sha256"), entry["compressed"], original)
-            if version == 3 and reader.is_encrypted:
-                raw = reader.read_raw_blob(path)
-                w.put_stored(
-                    path,
-                    crypto.seal(raw, b"treepack-v4-file"),
-                    compressed=entry["compressed"],
-                    original_size=original,
-                    attributes=attrs,
-                )
-            else:
-                if previous != identity:
-                    block = _relocate(reader, w, entry, buf)
-                    previous = identity
-                w._descriptor(path, block, entry["compressed"], original, attrs)
+        if level is None and not (version == 3 and reader.is_encrypted):
+            _copy_tree(reader, w)
+        else:
+            _reencode(reader, w, recompress=level is not None)
     return w.commit
 
 

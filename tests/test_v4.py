@@ -50,9 +50,15 @@ def test_wire_layout(tmp_path):
     assert hashlib.sha256(stored).digest() == root_hash
     record = msgpack.unpackb(zstandard.ZstdDecompressor().decompress(stored))
     assert record["meta"] == {"doc": "sample"}
-    assert record["tree"]["index"]["a"]["range"] == [80, 84]
-    assert record["tree"]["index"]["empty"]["range"] == [84, 84]
-    assert record["tree"]["index"]["d"] == {"type": "dir", "index": {}}
+    assert record["pages_start"] == 84
+    assert record["tree"] == [
+        0,
+        {
+            "a": [3, 80, 4, None, hashlib.sha256(b"word").digest()],
+            "empty": [3, 84, 0, None, hashlib.sha256(b"").digest()],
+            "d": [0, {}],
+        },
+    ]
     with tp.Reader(data) as r:
         assert r.read_file("empty") == b""
         assert r.read_file("missing") is None
@@ -371,11 +377,12 @@ def test_depth_limit_and_unchanged_directory(tmp_path):
     f = tmp_path / "nested"
     with tp.create(f, work=True, page_size=512) as w:
         w.put(path, b"deep")
-        for i in range(32):
+        for i in range(64):
             w.put(f"large/{i:02}", str(i).encode())
+        w.value("inline", "v" * 340)
     with tp.Reader(f) as before:
         assert before.read_file(path) == b"deep"
-        assert before.verify() == 33
+        assert before.verify() == 65
         saved = before.stat("large")
         assert saved["type"] == "dir_index_ref"
     with tp.edit(f, page_size=512) as patch:
@@ -391,4 +398,4 @@ def test_depth_limit_and_unchanged_directory(tmp_path):
         for i in range(100):
             patch.put(f"shard-{i}", b"file")
     with tp.Reader(f) as reader:
-        assert reader.read_file(path) == b"deep" and reader.verify() == 134
+        assert reader.read_file(path) == b"deep" and reader.verify() == 166

@@ -293,8 +293,8 @@ class VirtualArchive:
                 w.symlink(name, pin.target)
             else:
                 size = pin.stamp[3]
-                block = {"range": layout.reserve(name, size)}
-                w._descriptor(name, block, False, size)
+                start, end = layout.reserve(name, size)
+                w._index.put_blob(name, start, end, False, size, b"", None)
         layout.write(w._finish())
         self.size = layout.tell()
 
@@ -357,12 +357,7 @@ def pack(
                     sha.update(block)
                 if not size:
                     tree.stat(name)
-                w._descriptor(
-                    name,
-                    {"range": [start, w._pos()], "stored_sha256": sha.hexdigest()},
-                    False,
-                    size,
-                )
+                w._index.put_blob(name, start, w._pos(), False, size, sha.digest(), None)
             else:
                 w.put(name, tree.read_file(name), compress=compress)
     return w.commit

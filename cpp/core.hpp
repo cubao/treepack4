@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -28,6 +29,7 @@ inline void require(bool test, const char* message) {
 constexpr Size header_size = 80;
 constexpr Size footer_size = 128;
 constexpr unsigned max_depth = 256;
+constexpr Size max_items = 8'000'000;
 Json header(View input);
 std::string make_header(View id, View enc, bool work);
 Json footer(View raw, View id, Size end, bool work);
@@ -40,57 +42,109 @@ std::pair<Size, Size> range(const Json& node);
 using Path = std::vector<std::string>;
 Path split(const std::string& path);
 
-using LoadPage = std::function<std::string(Size, Size, const std::string&)>;
-using StorePage = std::function<Json(const Bytes&)>;
-using Named = std::vector<std::pair<std::string, std::string>>;
+enum class Kind : unsigned char { Dir, Pages, Page, File, Value, Link, Mount, External };
+const char* label(Kind kind);
+void check_name(View name);
+std::string hex(View binary);
+std::string unhex(View text);
 
-// A page reference stays opaque until visited. Edits copy only the path to the changed
-// node, keeping untouched references stable even if their contents have been cached.
+// Store names once in their parent. Only optional attributes and special entries
+// need a generic MessagePack object. Ranges and digests stay in native form.
+struct Node {
+    using Children = std::map<std::string, Node, std::less<>>;
+    Kind kind = Kind::Dir;
+    bool compressed = false;
+    bool has_size = false;
+    bool has_digest = false;
+    Size start = 0, end = 0, original = 0;
+    std::array<char, 32> digest{};
+    Json extra;
+    Children children;
+
+    View sha() const {
+        return has_digest ? View(digest.data(), digest.size()) : View("");
+    }
+    void set_sha(View bytes);
+    bool directory() const {
+        return kind == Kind::Dir || kind == Kind::Pages || kind == Kind::Page;
+    }
+    bool listed_file() const {
+        return kind == Kind::File || kind == Kind::Link || kind == Kind::External;
+    }
+    void validate_attributes() const;
+    void validate(unsigned version, Size limit, bool encrypted) const;
+    static Node from_object(Json entry, unsigned version);
+};
+
+using LoadPage = std::function<std::string(Size, Size, View)>;
+using StorePage = std::function<Node(const Bytes&)>;
+struct Entry {
+    const std::string& path;
+    const std::string& name;
+    const Node& node;
+    unsigned depth;
+};
+using Visit = std::function<void(const Entry&)>;
+using Copy = std::function<void(Size, Size, const std::vector<Node*>&)>;
+using MissingSize = std::function<Size(const std::string&)>;
+
+struct Record {
+    Json meta;
+    Node tree;
+    Size blob_length = 0, pages_start = 0;
+};
+
+Record decode_root(View raw, unsigned version, Size limit, bool encrypted);
+Node decode_page(View raw, unsigned version, Size limit, bool encrypted, Size pages_start);
+Bytes encode_root(const Json& meta, Node& root, const StorePage& store, Size target,
+                  Size pages_start);
+
+// A page reference stays opaque until visited. Edits materialize only the
+// modified branches, even if other branches were loaded into the read cache.
 class Index {
   public:
     explicit Index(bool encrypted);
     Index(View raw, unsigned version, Size limit, bool encrypted);
     const Json& meta() const {
-        return meta_;
+        return record_.meta;
     }
     Size blob_length() const {
-        return blob_length_;
+        return record_.blob_length;
+    }
+    Size pages_start() const {
+        return record_.pages_start;
     }
     void set_meta(Json meta);
-    const Json& root() const {
-        return root_;
-    }
     void set_loader(LoadPage loader) {
+        check_idle();
         loader_ = std::move(loader);
     }
-    Json lookup(const std::string& path) const;
-    Named list(const std::string& path, bool recursive) const;
-    void put(const std::string& path, Json entry);
+    const Node* find(View path) const;
+    void visit(View path, bool recursive, const Visit& emit) const;
+    void put(const std::string& path, Node entry);
     void mkdir(const std::string& path);
     void erase(const std::string& path, bool recursive);
     void move(const std::string& source, const std::string& dest);
-    Bytes encode(const StorePage& store, Size target);
+    Bytes encode(const StorePage& store, Size target, Size pages_start);
+    void repack(Index& dest, const Copy& transfer, const MissingSize& missing, Size chunk) const;
     void clear_cache() const {
+        check_idle();
         cache_.clear();
     }
 
   private:
-    Json meta_, root_;
+    Record record_;
     unsigned version_ = 4;
-    Size blob_length_ = 0;
     bool encrypted_ = false;
     LoadPage loader_;
-    mutable std::map<std::pair<Size, Size>, std::pair<std::string, Json>> cache_;
+    mutable unsigned active_ = 0;
+    void check_idle() const;
+    mutable std::map<std::pair<Size, Size>, std::pair<std::string, Node>> cache_;
 
-    void normalize(Json& node, Size limit, unsigned depth) const;
-    void validate_leaf(const Json& node, Size limit) const;
-    const Json& resolve(const Json& dir) const;
-    const Json* find(const Path& parts) const;
-    void visit(const Json& node, Named& output, const std::string& prefix, bool recursive,
-               unsigned depth, unsigned page_depth, const std::string& lo,
-               const std::string& hi) const;
-    Json& mutable_directory(const Path& path, std::size_t count, bool create);
-    Json& bucket(Json& dir, const std::string& key);
-    void freeze(Json& dir, const StorePage& store, Size budget) const;
+    const Node& resolve(const Node& node) const;
+    void traverse(const Node& node, std::string& path, bool recursive, unsigned depth,
+                  unsigned pages, View lo, View hi, Size& count, const Visit& emit) const;
+    Node& mutable_directory(const Path& path, std::size_t count, bool create);
+    Node::Children& bucket(Node& dir, const std::string& key);
 };
 } // namespace tp

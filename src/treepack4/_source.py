@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from ._core import FormatError
+from ._core import HEADER_SIZE, FormatError
 
 
 class SourceChanged(OSError):
@@ -70,6 +70,16 @@ class Source:
             raise FormatError("truncated byte range")
         return data
 
+    def header(self):
+        length = HEADER_SIZE if self.size is not None and self.size >= HEADER_SIZE else 32
+        return self.read(0, length)
+
+    def read_blob(self, start, size):
+        return self.read(start, size)
+
+    def clear_cache(self):
+        pass
+
     def lock(self):
         return nullcontext()
 
@@ -83,7 +93,9 @@ class FileSource(Source):
         self.owned = file is None
         self.locked = locked
         self._mutex = threading.Lock()
-        self.size = os.fstat(self.file.fileno()).st_size
+        self._fd = self.file.fileno()
+        self.size = os.fstat(self._fd).st_size
+        self.clear_cache()
 
     @contextmanager
     def lock(self):
@@ -93,12 +105,32 @@ class FileSource(Source):
 
     def _read(self, start, size):
         if hasattr(os, "pread"):
-            return os.pread(self.file.fileno(), size, start)
+            return os.pread(self._fd, size, start)
         with self._mutex:
             self.file.seek(start)
             return self.file.read(size)
 
+    def clear_cache(self):
+        self._window = (-1, b"")
+        self._last_end = -1
+
+    def read_blob(self, start, size):
+        # Read ahead only after sequential file accesses. Keep random reads,
+        # index loads and caller-supplied range sources exact.
+        end = start + size
+        contiguous = self._last_end == start
+        self._last_end = end
+        base, data = self._window
+        if base <= start and end <= base + len(data):
+            return data[start - base : end - base]
+        if contiguous and size < 32768 and end <= self.size:
+            data = self.read(start, min(131072, self.size - start))
+            self._window = (start, data)
+            return data[:size]
+        return self.read(start, size)
+
     def close(self):
+        self.clear_cache()
         if self.owned:
             self.file.close()
 
@@ -118,7 +150,12 @@ class HTTPSource(Source):
         self.timeout = timeout
         self.etag = None
 
-    def _read(self, start, size):
+    def header(self):
+        # A single request covers every version. A short legacy archive may
+        # legitimately end inside the requested interval.
+        return self._read(0, HEADER_SIZE, header=True)
+
+    def _read(self, start, size, *, header=False):
         end = start + size - 1
         request = Request(self.url)
         for name, value in self.headers.items():
@@ -144,6 +181,9 @@ class HTTPSource(Source):
             ):
                 raise OSError("expected unencoded HTTP 206")
             m = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", response.headers.get("Content-Range", ""))
+            if header and m and int(m[3]) < size:
+                size = int(m[3])
+                end = size - 1
             if not m or int(m[1]) != start or int(m[2]) != end or int(m[3]) <= end:
                 raise OSError("bad Content-Range")
             total, tag = int(m[3]), response.headers.get("ETag")

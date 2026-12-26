@@ -10,7 +10,15 @@ execute_process(
 if(NOT JSON_STATUS EQUAL 0)
     message(FATAL_ERROR "Install nlohmann_json in the build environment")
 endif()
-nanobind_add_module(_core NOMINSIZE cpp/bindings.cpp cpp/index.cpp cpp/format.cpp cpp/metadata.cpp)
+nanobind_add_module(
+    _core
+    NOMINSIZE
+    cpp/bindings.cpp
+    cpp/index.cpp
+    cpp/format.cpp
+    cpp/metadata.cpp
+    cpp/decode.cpp
+    cpp/encode.cpp)
 target_include_directories(_core SYSTEM PRIVATE "${JSON_INCLUDE}")
 target_compile_features(_core PRIVATE cxx_std_17)
 if(MSVC)

@@ -236,3 +236,12 @@ def test_remote_rereads_are_checked(folder):
         (folder / "src" / "a.txt").write_bytes(b"changed")
         with pytest.raises(tp.SourceChanged):
             reader.read_file("src/a.txt")
+
+
+def test_virtual_callback_checks_changed_file_on_repeat(folder):
+    virtual = tp.VirtualArchive(folder)
+    with tp.Reader(virtual, size=virtual.size) as r:
+        assert r.read_file("src/a.txt") == b"alpha\n"
+        (folder / "src/a.txt").write_bytes(b"changed")
+        with pytest.raises(tp.SourceChanged):
+            r.read_file("src/a.txt")

@@ -22,8 +22,6 @@ class Metadata : public nlohmann::json_sax<Json> {
         return (*parent)[key] = std::move(value);
     }
     bool enter(Json obj, std::size_t count) {
-        // A v4 component uses two maps (node and index), and a file may
-        // carry its own nested attributes.
         require(stack.size() < 3 * max_depth + 16 && count <= 8'000'000,
                 "metadata nesting or size limit exceeded");
         auto& node = add(std::move(obj));

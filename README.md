@@ -1,43 +1,57 @@
 # treepack4
 
-treepack 把整棵目录树打包成一个文件。treepack4 计划以净室方式重写读写工具，开源独立实现和兼容性测试。新工具读取 v1、v2、v3 和 v4，**只写出 v4**。v4 把元数据放在文件末尾，支持连续增删改，并通过 `squash` 将最终状态导出为独立归档。
+把目录树存成一个支持随机读取的文件。远程客户端可以先取目录，再按路径加载所需文件。**读取 TreePack v1、v2、v3 和 v4，只写出 v4。** 核心使用 C++17，通过 nanobind 提供 Python 包和命令行工具。
 
-例如，用户在浏览器中打开远程归档，展开一个子目录，再点开其中的文件。前端查看器（viewer）应当能通过 HTTP Range 按需获取目录信息和文件内容，无需下载整个归档。
+v4 的元数据在文件尾部。正式归档不可变，可以对整个文件按内容寻址。需要持续调试时使用独立的本地工作文件，每次编辑只在末尾追加。完成后用 `squash` 导出当前树，清除历史提交和已删除内容。
 
-**项目状态**　已完成[现有格式与 viewer 调研](docs/README.md)，正在评审 [v4 设计](docs/design/v4.md)和[两种目录服务模式](docs/design/serve.md)。这些文档是讨论稿，尚未冻结 v4 格式或实现读写器。
+## 安装与使用
 
-## 从一个文件开始
+从项目根目录安装，需要 CPython 3.10 或更高版本和支持 C++17 的编译器。安装匹配的二进制 wheel 可以省去本地编译。
 
-在[五份小归档](docs/compat/vectors.md)中取出 `browse.treepack`，就能跟着[打开目录与读取文件的示例](docs/compat/examples.md)核对一次请求。这个 266 字节的包同时有内联文件条目和分离的目录索引。样例只含合成文本，可独立于参考仓库使用。
+```sh
+python -m pip install .
+treepack4 pack ./project original.treepack
+treepack4 ls original.treepack
+treepack4 verify original.treepack
+```
 
-独立实现者从[文件格式](docs/compat/format.md)、[读写行为](docs/compat/behavior.md)和[查看器行为](docs/compat/viewer.md)开始。参考源码的设计与实现概览仅供调研复核。
+### 编辑工作副本
 
-## 怎样判断兼容
+```python
+from treepack4 import Reader, checkout, edit, squash
 
-分开验证旧包只读、新格式读写和浏览器访问。
+base = checkout("original.treepack", "work.tp4")
+with edit("work.tp4", expected_commit=base) as patch:
+    patch.put("notes/draft.txt", b"temporary")
+    patch.put("notes/result.txt", b"done\n")
 
-| 方向 | 验证方法 |
-| --- | --- |
-| 读取 v1、v2、v3 | 让两个实现读取同一归档，比较完整目录树、路径解析、逐文件解码、元数据和错误行为。旧包保持只读。 |
-| 读写 v4 | 将每次更新后的可见树与预期结果对照，验证中断恢复。默认 `squash` 还要核对每个保留文件的存储字节。旧客户端无需支持 v4。 |
-| viewer 与目录服务 | 执行打开归档、展开目录、跟随链接和预览文件等操作。对照实际归档、虚拟归档与 live 模式的可见结果和读取成本。 |
+with edit("work.tp4") as patch:
+    patch.remove("notes/draft.txt")
 
-优化也要有对照。对同一份数据、同一组操作，记录首次打开和按需读取的请求数、传输字节数与耗时。评估增量更新时，再比较修改一个文件需要重写多少数据。
+squash("work.tp4", "release.treepack")
+with Reader("release.treepack") as r:
+    assert r.read_file("notes/result.txt") == b"done\n"
+    assert r.read_file("notes/draft.txt") is None
+    print(r.list_dir("notes"))
+```
 
-## 工作顺序
+`checkout` 也可以直接从旧版包生成 v4 工作文件。所有新建和导出操作都要求目标路径不存在。工作文件可能仍含旧内容，**对外分享整理后的归档**。默认整理会重建索引并原样搬运可达文件块，包括已有压缩帧和 v4 密文。显式指定 `squash(..., level=9)` 才会逐文件重压。
 
-| 阶段 | 交付 |
-| --- | --- |
-| 0 · 立项 | 用本页和 [AGENTS.md](AGENTS.md) 约定目标、净室边界与验证方式，独立提交。 |
-| 1 · 梳理现状 | 分别整理 treepack 的格式规范、设计与实现概览，以及前端 viewer 的数据流和可观察行为。将这些文档合并为一次提交。 |
-| 2 · 设计评审 | 明确 v4 的追加提交、尾部索引、整理导出和目录服务行为。评审通过后再写格式规范。 |
-| 3 · 独立实现 | 以 C++17 和 nanobind 实现。旧包用参考 Python 包做只读差分测试，v4 按确认的规范独立验证，再交付 CI、文档和 Python 发行包。 |
+加密写出使用 `treepack4 pack --encrypt` 或 `create(..., passcode=...)`。一份文档共用一个口令和加密上下文。v3 加密块迁移到 v4 需要重新封装，压缩帧可以复用。
 
-调研时可以查阅参考源码，交给实现者的是独立撰写的行为文档、测试输入和可观察结果。实现者在独立的工作上下文中编写代码，不接触参考源码和实现笔记。参考 Python 包只用于黑盒对照，项目自身的构建与常规测试应能脱离两个参考仓库运行。
+### 直接浏览未打包的目录
 
-## 设计评审入口
+| 命令 | 如何访问输出的 URL | 何时遍历 |
+| --- | --- | --- |
+| `treepack4 serve ./project --mode range` | `Reader(url)`，可下载为正常 v4 文件 | 启动时遍历文件属性，按请求读取文件内容 |
+| `treepack4 serve ./project --mode live` | `LiveReader(url)`，按层列目录、查属性、读单个文件 | 只遍历请求的层级，复访时检查已观察文件的身份、大小和时间戳 |
 
-- [从一次修改看 v4](docs/design/v4.md)讨论如何找到最新提交、处理写入中断、复用未变内容和导出最终状态。
-- [目录服务](docs/design/serve.md)比较普通 HTTP Range 和按层 live 两种入口，说明何时固定文件状态、何时报变化。
-- [存储设计调研](docs/research/v4-storage.md)和[索引尺寸测算](docs/research/v4-index-cost.md)记录设计依据，供评审复核。
-- **链接统一仍待讨论。** 包内符号链接、包外文件 `external_ref` 与跨包挂载 `treepack_ref` 的读取语义各有不同。需要明确目标缺失、循环和越界路径如何处理。
+默认只监听回环地址。URL 包含访问凭据，目录中的隐藏文件也会被提供。live 会话发现变化时抛出 `SourceChanged`，需要重新打开。严格的时间点快照仍需文件系统支持。
+
+## 文档和验证
+
+- [使用指南](docs/usage.md)介绍 Python API、CLI、加密、冲突检查、引用解析和异常恢复。
+- [v4 文件规范](docs/spec/v4.md)、[两次提交的字节样例](docs/spec/vector.md)和[目录服务协议](docs/spec/serve.md)给出其他语言实现所需的布局和请求约定。
+- [验证记录](docs/verification.md)列出外部数据覆盖、旧版黑盒对照、浏览器验证和 93,041 个文件的增量开销。
+- [构建、测试与发布](docs/development.md)说明本地测试、CI、源码包、wheel 和 PyPI 发布流程。
+- [文档索引](docs/README.md)区分兼容性行为、评审设计和调研资料。项目遵循[独立实现约定](AGENTS.md)，构建和常规测试不依赖相邻仓库或私有数据。

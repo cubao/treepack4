@@ -22,7 +22,7 @@
 | --- | --- |
 | 如何识别版本、定位并解释每一段字节？ | [v1、v2、v3 文件格式](compat/format.md) |
 | 同一路径交给不同的读取、枚举、导出接口，结果如何？ | [读写和路径行为](compat/behavior.md) |
-| 一个 viewer 操作依赖哪些接口、返回值和网络行为？ | [查看器的可观察行为](compat/viewer.md) |
+| 一个 viewer 操作依赖哪些接口、返回值和网络行为？ | [查看器的可观察行为](compat/viewer.md)和[查看器行为清单与验收场景](compat/viewer-features.md) |
 | 如何复查结果，判断新实现有无改变语义？ | [可复现样例与请求记录](compat/examples.md) |
 | 没有参考仓库时从哪里取得完整的样例字节？ | [五份可独立解码的小归档](compat/vectors.md) |
 

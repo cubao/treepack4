@@ -4,7 +4,20 @@
 
 ## 本地构建
 
-在项目根目录运行。使用 CPython 3.10 以上、C++17 编译器与 CMake 3.18 以上。pip 在隔离构建环境里安装 scikit-build-core、nanobind 和提供 nlohmann/json 头文件的 Python 包。运行依赖为 zstandard 和 cryptography。
+装有 GNU Make 和 uv 时，可直接在仓库根目录运行以下目标。默认创建 Python 3.12 的 `.venv`。用 `make build PYTHON_VERSION=3.13 VENV=.venv313` 可单独选择环境。
+
+| 命令 | 作用 |
+| --- | --- |
+| `make lint_install` | 安装 pre-commit 和当前仓库的 Git 提交钩子 |
+| `make lint` | 检查所有受版本控制的文件 |
+| `make build` | 编译并可编辑安装 Python 包和测试依赖 |
+| `make test` | 构建后运行 pytest |
+| `make package` | 在 `dist/` 生成源码包及当前解释器的 wheel |
+| `make install` | 从当前源码常规安装到选定环境 |
+
+目标名称参考 treepack 的 `Makefile`（提交 `4aea6e09a2930bf248e2c0e9f57db5a88da38613`），采用独立的本地构建环境。
+
+也可以直接使用 pip。使用 CPython 3.10 以上、C++17 编译器与 CMake 3.18 以上。pip 在隔离构建环境里安装 scikit-build-core、nanobind 和提供 nlohmann/json 头文件的 Python 包。运行依赖为 zstandard 和 cryptography。
 
 ```sh
 python -m venv .venv

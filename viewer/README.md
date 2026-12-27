@@ -6,7 +6,25 @@ A framework-independent TreePack viewer for the web, powered by [@cubao/treepack
 npm install @cubao/treepack4-viewer
 ```
 
-## Embed
+![TreePack viewer with a Markdown report, an embedded map and the archive file tree](https://raw.githubusercontent.com/cubao/treepack4/dev/viewer/preview.png)
+
+## Open a local archive
+
+The viewer installs the WASM core automatically. In an empty directory, run the install command above, save the following as `index.html` and run `npx vite`. Open the local address printed by Vite, then drag a TreePack file into the viewer or choose **Open**. Local file contents stay in your browser.
+
+```html
+<!doctype html>
+<meta charset="utf-8" />
+<title>TreePack Viewer</title>
+<treepack-viewer style="height: 95vh"></treepack-viewer>
+<script type="module">
+  import "@cubao/treepack4-viewer/element";
+</script>
+```
+
+See the [web guide](https://github.com/cubao/treepack4/blob/dev/docs/web.md) for Vue integration, live directories and Geobuf setup.
+
+## Embed a remote archive
 
 ```html
 <div id="viewer" style="height: 80vh"></div>

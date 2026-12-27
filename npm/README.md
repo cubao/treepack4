@@ -6,6 +6,25 @@ Read TreePack v1–v4 and create v4 archives from Node.js, a browser or a module
 npm install @cubao/treepack4
 ```
 
+## Try it in Node.js
+
+Save this as `example.mjs` and run `node example.mjs`. It creates an archive in memory, opens a nested file and prints `Hello, TreePack!`. No server or sample file is needed.
+
+```js
+import { create, open } from "@cubao/treepack4";
+
+const writer = await create();
+const bytes = writer.put("docs/hello.txt", "Hello, TreePack!").finish();
+const archive = await open(bytes);
+try {
+  console.log(await archive.readText("docs/hello.txt"));
+} finally {
+  archive.close();
+}
+```
+
+The WASM binary ships with the package. To browse files visually, use the [TreePack viewer](https://www.npmjs.com/package/@cubao/treepack4-viewer). For browser setup and live directory examples, see the [web guide](https://github.com/cubao/treepack4/blob/dev/docs/web.md).
+
 ## Read just one file
 
 ```js

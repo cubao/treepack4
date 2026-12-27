@@ -32,11 +32,19 @@ try {
     "--no-package-lock",
     ...paths,
   ]);
-  for (const name of ["treepack4", "treepack4-viewer"]) {
+  for (const [name, directory] of [
+    ["treepack4", "npm"],
+    ["treepack4-viewer", "viewer"],
+  ]) {
     const root = join(tmp, "node_modules/@cubao", name);
     const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
     assert.equal(pkg.name, "@cubao/" + name);
-    assert.ok((await readFile(join(root, "README.md"), "utf8")).includes(pkg.name));
+    const readme = await readFile(join(root, "README.md"), "utf8");
+    assert.equal(readme, await readFile(join(directory, "README.md"), "utf8"));
+    assert.equal(readme.split(/\r?\n/, 1)[0], "# " + pkg.name);
+    assert.ok(readme.includes("npm install " + pkg.name));
+    assert.equal(pkg.repository.directory, directory);
+    assert.equal(pkg.repository.url, "git+https://github.com/cubao/treepack4.git");
     for (const file of await readdir(join(root, "dist"), { recursive: true })) {
       assert.ok(!/(\.map|\.tp4|\.treepack|\.tgz|\.log)$/.test(file));
       if (file.endsWith(".js") || file.endsWith(".mjs") || file.endsWith(".ts")) {

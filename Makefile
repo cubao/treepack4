@@ -23,7 +23,9 @@ help:
 	@echo "make viewer-test   exercise the built viewer in Chromium"
 	@echo "make npm-pack      pack and install-test both tarballs"
 	@echo "make npm-dry-run   preflight both unpublished versions without uploading"
-	@echo "make npm-publish   publish the tested core and viewer to public npm"
+	@echo "make npm-publish   publish both packages locally using your npm login"
+	@echo "make release_to_pypi  publish Python distributions from dev via GitHub Actions"
+	@echo "make release_to_npm   publish both npm packages from dev via GitHub Actions"
 
 $(PYTHON):
 	$(UV) venv --python "$(PYTHON_VERSION)" "$(VENV)"
@@ -49,6 +51,13 @@ package: $(PYTHON)
 
 install: $(PYTHON)
 	$(UV) pip install --python "$(PYTHON)" --reinstall-package treepack4 .
+
+.PHONY: release_to_pypi release_to_npm
+release_to_pypi:
+	gh workflow run wheels.yml --repo cubao/treepack4 --ref dev -f publish=true
+
+release_to_npm:
+	gh workflow run npm.yml --repo cubao/treepack4 --ref dev -f publish=true
 
 # The native/Python targets above don't need Node or Emscripten. The JS build
 # uses the same nlohmann/json headers and an independently pinned zstd source.

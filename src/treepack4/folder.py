@@ -225,11 +225,15 @@ class Folder(Tree):
             local = name if fd is not None else current / name
             file = os.open(local, _FILE_FLAGS, dir_fd=fd)
             with os.fdopen(file, "rb") as stream:
-                if _stamp(os.fstat(file)) != pin.stamp:
+                opened = _stamp(os.fstat(file))
+                # On Windows stat can return creation time for ctime while fstat
+                # returns change time (python/cpython#157671). Compare ctime only
+                # within each API, keeping the full before/after checks for both.
+                if opened != pin.stamp and not (os.name == "nt" and opened[:-1] == pin.stamp[:-1]):
                     raise SourceChanged("file replaced before read")
                 stream.seek(start)
                 data = stream.read(end - start)
-                if _stamp(os.fstat(file)) != pin.stamp or len(data) != end - start:
+                if _stamp(os.fstat(file)) != opened or len(data) != end - start:
                     raise SourceChanged("file changed during read")
             self._pin(path, current, fd, name)
             return data

@@ -1,7 +1,10 @@
 import os
 import random
+import stat
 import threading
 from contextlib import contextmanager
+from types import SimpleNamespace
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -137,6 +140,48 @@ def test_live_only_visits_requested_levels(folder, monkeypatch):
         with pytest.raises(tp.SourceChanged):
             client.list_dir()
         assert tp.LiveReader(s.url).read_file("src/a.txt") == b"bravo\n"
+
+
+def test_windows_path_and_handle_change_times(folder):
+    tree = tp.Folder(folder)
+    original = (folder / "README.md").stat()
+    changes = iter([1, 1, 1, 2])
+
+    def fstat(fd):
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return info
+        assert os.path.samestat(original, info)
+        return SimpleNamespace(
+            st_dev=info.st_dev,
+            st_ino=info.st_ino,
+            st_mode=info.st_mode,
+            st_size=info.st_size,
+            st_mtime_ns=info.st_mtime_ns,
+            st_ctime_ns=original.st_ctime_ns + next(changes),
+        )
+
+    with patch("treepack4.folder.os", wraps=os) as win:
+        win.name = "nt"
+        win.fstat.side_effect = fstat
+        assert tree.read_file("README.md") == b"home\n"
+        with pytest.raises(tp.SourceChanged, match="during read"):
+            tree.read_file("README.md")
+
+
+def test_session_expiry_at_deadline(folder, monkeypatch):
+    now = 100
+    monkeypatch.setattr("treepack4.server.time", SimpleNamespace(monotonic=lambda: now))
+    with tp.serve(folder, mode="live", ttl=0) as server:
+        assert server.get_tree(server.session()) is None
+    with tp.serve(folder, mode="live", ttl=10) as server:
+        token = server.session()
+        tree = server.get_tree(token)
+        assert tree is not None
+        now += 9
+        assert server.get_tree(token) is tree
+        now += 10
+        assert server.get_tree(token) is None
 
 
 def test_membership_and_expiry(folder):

@@ -1,6 +1,6 @@
 {
   "name": "@cubao/treepack4",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "homepage": "https://github.com/cubao/treepack4/tree/dev/npm#readme",
   "description": "Random access to TreePack v1-v4 archives and v4 export with the C++17 WebAssembly core",
   "type": "module",

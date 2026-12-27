@@ -4,11 +4,16 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "treepack4"
-version = "0.1.0"
+version = "0.1.1"
 description = "Random access to TreePack archives, immutable v4 export and local work files"
 readme = "docs/package.md"
 requires-python = ">=3.10"
 dependencies = ["zstandard>=0.23", "cryptography>=44"]
+
+[project.urls]
+Source = "https://github.com/cubao/treepack4"
+Documentation = "https://github.com/cubao/treepack4/blob/dev/docs/usage.md"
+Issues = "https://github.com/cubao/treepack4/issues"
 
 [project.scripts]
 treepack4 = "treepack4.cli:main"

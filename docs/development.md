@@ -1,6 +1,6 @@
 # 构建、测试与发布
 
-项目以 `treepack4` 作为 Python 发行名、导入名与命令名。首个本地包版本为 `0.1.0`，归档三元组使用 `0.4.0`。运行时不加载参考项目、测试数据或本地开发工具。
+项目以 `treepack4` 作为 Python 发行名、导入名与命令名。包版本见 [pyproject.toml](../pyproject.toml)，v4 归档三元组使用 `0.4.0`。运行时不加载参考项目、测试数据或本地开发工具。
 
 ## 本地构建
 
@@ -66,13 +66,22 @@ python -m twine check --strict dist/*.tar.gz dist/*.whl
 
 [Tests](../.github/workflows/test.yml) 在推送和合并请求中运行格式检查、三系统安装测试、Linux 上的 Chromium 验证和独立源码包测试。[Wheels](../.github/workflows/wheels.yml) 使用 cibuildwheel 构建 CPython 3.10 到 3.14 的常规 wheel，分别在 Linux、macOS 和 Windows 上安装测试。标签推送只生成发行物。
 
-### 真正发布到 PyPI
+## 从 dev 发布
 
-1. 确定公开仓库、包名、项目授权条款和对应版本。在 PyPI 为该仓库的 `wheels.yml` 工作流及 `pypi` 环境配置 [Trusted Publisher](https://docs.pypi.org/trusted-publishers/)。仓库内的三个第三方许可文件仅覆盖对应依赖。
-2. 更新 [pyproject.toml](../pyproject.toml) 版本和[包介绍](package.md)，在选中的提交建立匹配的版本标签，例如 `v0.1.0`。检查测试结果和所有平台的产物。
-3. 从这个标签手动运行 Wheels，选择 `publish=true`。流程核对标签与包版本，等待源码包和 wheel 都通过，发布任务才向 PyPI 申请临时身份。只有该任务声明 `id-token: write`。普通分支、拉取请求和未选择发布的构建不会上传。
+在 PR 中更新版本，检查通过后用 squash 合入 `dev`。使用已登录且有权运行仓库工作流的 GitHub CLI，按需选择以下命令。两者都会请求正式发布。
 
-本地构建不触发发布。源码包和 wheel 留在忽略目录 `dist/`，无需将二进制文件加入 Git。
+| 命令 | 工作流 | 发布内容 |
+| --- | --- | --- |
+| `make release_to_pypi` | [Wheels](../.github/workflows/wheels.yml) | `treepack4` 源码包和三个系统的 wheel |
+| `make release_to_npm` | [WebAssembly and viewer](../.github/workflows/npm.yml) | `@cubao/treepack4`、`@cubao/treepack4-viewer` |
+
+这两个目标通过 `gh workflow run` 传入 `publish=true`，从远端 `cubao/treepack4` 的 `dev` 分支构建，不会上传本地文件。命令返回后，在 [Actions](https://github.com/cubao/treepack4/actions) 核对提交和发布结果。只有正式发布任务能申请 OIDC 临时身份。推送分支或标签、拉取请求和默认的手动运行都不会上传。发布入口参考 notshapely 的 [Makefile](https://github.com/cubao/notshapely/blob/ecee9db8dd49bab64f5f65b7f345147eae237065/Makefile)。
+
+### 发布到 PyPI
+
+1. 确认 [pyproject.toml](../pyproject.toml) 中的发行名、版本、[包介绍](package.md)和项目授权条款。仓库内的三个第三方许可文件仅覆盖对应依赖。
+2. 首次发布前，在 PyPI 设置[待定发布者](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/)。项目填 `treepack4`，仓库填 `cubao/treepack4`，工作流文件名填 `wheels.yml`，环境填 `pypi`。已有项目可在项目设置中配置 [Trusted Publisher](https://docs.pypi.org/trusted-publishers/)。
+3. 可先执行 `gh workflow run wheels.yml --repo cubao/treepack4 --ref dev -f publish=false` 验证发行物。正式发布用 `make release_to_pypi`，源码包和各平台 wheel 均通过安装测试后才会上传。
 
 ## WebAssembly 和两个 npm 包
 
@@ -115,17 +124,8 @@ WASM 入口使用两条加载路径。异步读取器按需向 C++ 索引提供�
 
 **新建信任关系后，须在两天内通过该关系首次成功发布。** 逾期需重新配置，详见 [npm 的有效期说明](https://docs.npmjs.com/trusted-publishers/#trusted-publisher-configuration-expiry)。预演不会验证 OIDC 身份。
 
-1. 将 `npm/package.json` 和 `viewer/package.json` 更新为同一个尚未发布的版本，检查查看器对核心包的依赖范围，更新并提交根目录的 `package-lock.json`。在该提交上建立并推送匹配标签，例如版本 `0.1.1` 对应 `v0.1.1`。
-2. 从标签手动预演。下面的命令只构建、测试并检查两个版本的发布条件。
-
-   ```sh
-   gh workflow run npm.yml --ref v0.1.1 -f publish=false
-   ```
-
-3. 确认结果后，从同一标签正式发布。这次运行会重新构建并预演，再用 OIDC 上传本次测试通过的原始压缩包。
-
-   ```sh
-   gh workflow run npm.yml --ref v0.1.1 -f publish=true
-   ```
+1. 将 `npm/package.json` 和 `viewer/package.json` 更新为同一个尚未发布的版本，检查查看器对核心包的依赖范围，更新并提交根目录的 `package-lock.json`。
+2. 合入前可用 `make npm-dry-run` 预演。已有对应版本标签时，也可运行 `gh workflow run npm.yml --repo cubao/treepack4 --ref v0.1.1 -f publish=false`，将示例标签换成实际版本。
+3. 合入后执行 `make release_to_npm`。CI 核对版本，重新构建、测试并预演，再用 OIDC 上传本次测试通过的两份压缩包。
 
 本地发布可用 `npm login --registry=https://registry.npmjs.org/` 和 `npm whoami --registry=https://registry.npmjs.org/` 确认登录及权限。`make npm-publish` 会测试、打包、预演并实际上传。默认指定公开 registry，不依赖机器上的镜像设置。

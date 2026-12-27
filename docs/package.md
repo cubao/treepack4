@@ -4,6 +4,10 @@ TreePack stores a directory tree in a single random-access file. This package
 reads v1, v2, v3 and v4 and writes v4 only. Its C++17 index engine is exposed
 through nanobind. Python 3.10 or newer is required.
 
+```shell
+python -m pip install treepack4
+```
+
 Directories store one name per child. A lookup follows the components of
 the requested path and loads directory pages on demand. Use `list_dir` for
 one level, `files` for paths and `resolve_tree()` for a nested dictionary.

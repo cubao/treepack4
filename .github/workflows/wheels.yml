@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish the tested release from its matching version tag to PyPI
+        description: Publish the tested Python distributions from dev to PyPI
         type: boolean
         default: false
 
@@ -57,8 +57,9 @@ jobs:
 
   publish:
     needs: [sdist, wheels]
-    if: github.event_name == 'workflow_dispatch' && inputs.publish && startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/dev' && github.repository == 'cubao/treepack4'
     environment: pypi
+    concurrency: publish-pypi
     runs-on: ubuntu-latest
     permissions:
       id-token: write

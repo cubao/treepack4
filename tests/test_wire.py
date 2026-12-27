@@ -18,6 +18,7 @@ import treepack4 as tp
         b"\x91" * 800 + b"\xc0",
         msgpack.packb({"meta": {}, "index": [], "blob_length": 0}),
     ],
+    ids=["duplicate-key", "invalid-length", "excessive-depth", "invalid-index"],
 )
 def test_bad_metadata(meta):
     frame = zstandard.ZstdCompressor().compress(meta)

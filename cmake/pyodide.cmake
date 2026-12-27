@@ -1,6 +1,7 @@
 # Pyodide does not consistently ship zstandard, cryptography or OpenSSL.
 enable_language(C)
-include("${CMAKE_CURRENT_LIST_DIR}/zstd.cmake")
+# Apply the same FetchContent timestamp policy to both pinned archives.
+include("${CMAKE_CURRENT_LIST_DIR}/zstd.cmake" NO_POLICY_SCOPE)
 
 FetchContent_Declare(
     botan

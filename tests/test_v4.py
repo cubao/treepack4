@@ -231,7 +231,13 @@ def test_multilevel_pages_and_updates(tmp_path):
         assert sum(n for s, n in calls) < size // 2
 
 
-@pytest.mark.parametrize("junk", [b"short", b"TP4END\r\n" + bytes(120), b"z" * (2**20 + 4)])
+# pytest 8 includes raw bytes in node IDs. Keep the 1 MiB tail out of Windows
+# test names and PYTEST_CURRENT_TEST while exercising the same recovery scan.
+@pytest.mark.parametrize(
+    "junk",
+    [b"short", b"TP4END\r\n" + bytes(120), b"z" * (2**20 + 4)],
+    ids=["partial-footer", "invalid-footer", "long-tail"],
+)
 def test_interruption_and_recovery(tmp_path, junk):
     p = tmp_path / "input"
     with tp.create(p, work=True) as w:

@@ -32,15 +32,23 @@ def file_lock(file, *, exclusive=False):
     if os.name == "nt":
         import msvcrt
 
-        pos = file.tell()
-        file.seek(0)
-        msvcrt.locking(file.fileno(), msvcrt.LK_LOCK if exclusive else msvcrt.LK_RLCK, 1)
+        fd = file.fileno()
+
+        def lock_byte_zero(mode):
+            # A buffered seek can leave the descriptor at the end of a read-ahead
+            # window. msvcrt locks from the descriptor's actual offset.
+            offset = os.lseek(fd, 0, os.SEEK_CUR)
+            os.lseek(fd, 0, os.SEEK_SET)
+            try:
+                msvcrt.locking(fd, mode, 1)
+            finally:
+                os.lseek(fd, offset, os.SEEK_SET)
+
+        lock_byte_zero(msvcrt.LK_LOCK if exclusive else msvcrt.LK_RLCK)
         try:
             yield
         finally:
-            file.seek(0)
-            msvcrt.locking(file.fileno(), msvcrt.LK_UNLCK, 1)
-            file.seek(pos)
+            lock_byte_zero(msvcrt.LK_UNLCK)
     else:
         import fcntl
 

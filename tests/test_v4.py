@@ -1,4 +1,5 @@
 import hashlib
+import os
 import random
 import struct
 
@@ -7,6 +8,19 @@ import pytest
 import zstandard
 
 import treepack4 as tp
+from treepack4._source import file_lock
+
+
+@pytest.mark.parametrize("exclusive", [False, True])
+def test_lock_with_buffered_read_ahead(tmp_path, exclusive):
+    path = tmp_path / "buffered"
+    path.write_bytes(b"0123456789")
+    with path.open("r+b" if exclusive else "rb") as stream:
+        assert stream.read(1) == b"0"
+        assert os.lseek(stream.fileno(), 0, os.SEEK_CUR) > stream.tell()
+        with file_lock(stream, exclusive=exclusive):
+            assert stream.read(2) == b"12"
+        assert stream.read() == b"3456789"
 
 
 @pytest.mark.parametrize("name", ["one", "browse", "plain3", "pbkdf", "argon"])

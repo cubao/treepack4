@@ -202,7 +202,7 @@ class Server(ThreadingHTTPServer):
         with self._lock:
             seen, tree = self._sessions.pop(token, (0, None))
             now = time.monotonic()
-            if tree is not None and now - seen <= self.ttl:
+            if tree is not None and now - seen < self.ttl:
                 self._sessions[token] = (now, tree)
                 return tree
         return None

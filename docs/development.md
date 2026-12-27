@@ -13,11 +13,12 @@
 | `make build` | 编译并可编辑安装 Python 包和测试依赖 |
 | `make test` | 构建后运行 pytest |
 | `make package` | 在 `dist/` 生成源码包及当前解释器的 wheel |
+| `make pyodide` | 用 cibuildwheel 交叉构建 wasm32 wheel，并在 Node.js 里安装和测试 |
 | `make install` | 从当前源码常规安装到选定环境 |
 
 目标名称参考 treepack 的 `Makefile`（提交 `4aea6e09a2930bf248e2c0e9f57db5a88da38613`），采用独立的本地构建环境。
 
-也可以直接使用 pip。使用 CPython 3.10 以上、C++17 编译器与 CMake 3.18 以上。pip 在隔离构建环境里安装 scikit-build-core、nanobind 和提供 nlohmann/json 头文件的 Python 包。运行依赖为 zstandard 和 cryptography。
+也可以直接使用 pip。使用 CPython 3.9 以上、C++17 编译器与 CMake 3.18 以上。pip 在隔离构建环境里安装 scikit-build-core、nanobind 和提供 nlohmann/json 头文件的 Python 包。原生平台的运行依赖为 zstandard 和 cryptography。
 
 ```sh
 python -m venv .venv
@@ -64,7 +65,21 @@ python -m twine check --strict dist/*.tar.gz dist/*.whl
 
 默认先生成源码包，再解开源码包构建当前解释器的 wheel。请在新虚拟环境中安装对应平台和 CPython 版本的 wheel，执行 `python -m pip check`、`python -m pytest -q` 和 `treepack4 --help`。离线使用说明随 wheel 安装在 `treepack4/docs/usage.md`。源码包包含 C++ 源文件、合成向量和测试，不包含外部数据集或调研源码。
 
-[Tests](../.github/workflows/test.yml) 在推送和合并请求中运行格式检查、三系统安装测试、Linux 上的 Chromium 验证和独立源码包测试。[Wheels](../.github/workflows/wheels.yml) 使用 cibuildwheel 构建 CPython 3.10 到 3.14 的常规 wheel，分别在 Linux、macOS 和 Windows 上安装测试。标签推送只生成发行物。
+[Tests](../.github/workflows/test.yml) 运行格式检查、三系统安装测试、Linux 上的 Chromium 验证和独立源码包测试。[Wheels](../.github/workflows/wheels.yml) 在 PR 上补测 manylinux2014 和 Pyodide。推送版本标签或手动运行时默认构建下表中的全部 wheel 和一个源码包。标签推送只生成发行物。
+
+| 平台 | 架构 | CPython 版本 |
+| --- | --- | --- |
+| Linux，manylinux_2_28 构建镜像 | x86_64 | 3.9–3.14 |
+| Linux，manylinux2014，glibc 2.17 起 | x86_64 | 3.9–3.14 |
+| macOS | arm64 | 3.9–3.14 |
+| Windows | x64 | 3.9–3.14 |
+| Pyodide | wasm32 | 3.13、3.14、3.15（预览运行时） |
+
+原生 wheel 逐一安装后运行完整测试。Pyodide 在 Node.js 中为每个 Python 版本安装 wheel，测试 v1–v4 样例、认证加密、追加、恢复和整理。运行 `make pyodide` 需要 Node.js 24 和网络，首次构建会下载对应的交叉编译环境。用 `CIBW_BUILD='cp313-*' make pyodide` 可只测试一个版本。
+
+Pyodide 的 [CMake 配置](../cmake/pyodide.cmake)固定并校验 zstd 和 Botan 源码。zstd 解码器与 npm 构建共用，密钥派生和认证加密调用 Botan 的 C 接口。只有 Botan 自身使用 C++20。两份依赖许可安装到 `treepack4/licenses/`。
+
+在已经加载 `micropip` 的 Pyodide 中执行 `await micropip.install("treepack4")`。可直接向 `Reader` 提供字节、区间回调或虚拟文件路径。虚拟文件系统没有跨进程文件锁，工作文件限同一个解释器内使用，输出时会独占创建新文件并复制暂存内容。浏览器刷新前应把结果从内存文件系统导出。需要提供 HTTP 服务时，在原生 Python 环境中运行 `treepack4 serve`。
 
 ## 从 dev 发布
 
@@ -72,14 +87,15 @@ python -m twine check --strict dist/*.tar.gz dist/*.whl
 
 | 命令 | 工作流 | 发布内容 |
 | --- | --- | --- |
-| `make release_to_pypi` | [Wheels](../.github/workflows/wheels.yml) | `treepack4` 源码包和三个系统的 wheel |
+| `make release_to_pypi` | [Wheels](../.github/workflows/wheels.yml) | `treepack4` 源码包、原生和 Pyodide wheel |
+| `make release_to_pypi MANYLINUX2014_ONLY=true` | [Wheels](../.github/workflows/wheels.yml) | 给同一版本补发 manylinux2014 wheel，跳过已存在的文件 |
 | `make release_to_npm` | [WebAssembly and viewer](../.github/workflows/npm.yml) | `@cubao/treepack4`、`@cubao/treepack4-viewer` |
 
 这两个目标通过 `gh workflow run` 传入 `publish=true`，从远端 `cubao/treepack4` 的 `dev` 分支构建，不会上传本地文件。命令返回后，在 [Actions](https://github.com/cubao/treepack4/actions) 核对提交和发布结果。只有正式发布任务能申请 OIDC 临时身份。推送分支或标签、拉取请求和默认的手动运行都不会上传。发布入口参考 notshapely 的 [Makefile](https://github.com/cubao/notshapely/blob/ecee9db8dd49bab64f5f65b7f345147eae237065/Makefile)。
 
 ### 发布到 PyPI
 
-1. 确认 [pyproject.toml](../pyproject.toml) 中的发行名、版本、[包介绍](package.md)和项目授权条款。仓库内的三个第三方许可文件仅覆盖对应依赖。
+1. 确认 [pyproject.toml](../pyproject.toml) 中的发行名、版本、[包介绍](package.md)和项目授权条款。第三方许可文件仅覆盖对应依赖。补发前确认 `dev` 的版本、源码和 Python 版本要求与已发布版本一致。
 2. 首次发布前，在 PyPI 设置[待定发布者](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/)。项目填 `treepack4`，仓库填 `cubao/treepack4`，工作流文件名填 `wheels.yml`，环境填 `pypi`。已有项目可在项目设置中配置 [Trusted Publisher](https://docs.pypi.org/trusted-publishers/)。
 3. 可先执行 `gh workflow run wheels.yml --repo cubao/treepack4 --ref dev -f publish=false` 验证发行物。正式发布用 `make release_to_pypi`，源码包和各平台 wheel 均通过安装测试后才会上传。
 

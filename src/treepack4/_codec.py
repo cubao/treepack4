@@ -5,14 +5,18 @@ from __future__ import annotations
 import hashlib
 import os
 import struct
+import sys
 import threading
 
-import zstandard as zstd
-from cryptography.exceptions import InvalidTag
-from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
-from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
-
 from ._core import FormatError
+
+if sys.platform == "emscripten":
+    from ._core import Cipher, InvalidTag, ZstdCodec
+else:
+    import zstandard as zstd
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+    from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 
 ENC_INFO = struct.Struct("<4B16s5I")
 MAX_INDEX = 128 << 20
@@ -30,24 +34,45 @@ class IntegrityError(FormatError):
 _contexts = threading.local()
 
 
-def compress(data: bytes, level: int) -> bytes:
-    if level != 3:
-        return zstd.ZstdCompressor(level=level).compress(data)
-    ctx = getattr(_contexts, "encoder", None)
-    if ctx is None:
-        ctx = _contexts.encoder = zstd.ZstdCompressor(level=level)
-    return ctx.compress(data)
+def compressor(level: int):
+    if sys.platform == "emscripten":
+        ctx = ZstdCodec()
+
+        def encode(data):
+            return ctx.compress(data, level)
+
+        return encode
+    return zstd.ZstdCompressor(level=level).compress
+
+
+def compress(data: bytes) -> bytes:
+    encode = getattr(_contexts, "encoder", None)
+    if encode is None:
+        encode = _contexts.encoder = compressor(3)
+    return encode(data)
+
+
+def frame_size(data: bytes) -> int:
+    if sys.platform == "emscripten":
+        return ZstdCodec.frame_size(data)
+    try:
+        return zstd.frame_content_size(data)
+    except zstd.ZstdError as exc:
+        raise FormatError("invalid zstd frame header") from exc
 
 
 def decompress(data: bytes, limit: int) -> bytes:
     if not data:
         raise FormatError("missing zstd frame")
+    ctx = getattr(_contexts, "decoder", None)
+    if sys.platform == "emscripten":
+        if ctx is None:
+            ctx = _contexts.decoder = ZstdCodec()
+        return ctx.decompress(data, min(limit, sys.maxsize))
+    if frame_size(data) > limit:
+        raise FormatError("uncompressed size exceeds limit")
     try:
-        size = zstd.frame_content_size(data)
-        if size > limit:
-            raise FormatError("uncompressed size exceeds limit")
         # A missing frame size must not cause unlimited allocation.
-        ctx = getattr(_contexts, "decoder", None)
         if ctx is None:
             ctx = _contexts.decoder = zstd.ZstdDecompressor(max_window_size=128 << 20)
         return ctx.decompress(data, max_output_size=max(1, limit), allow_extra_data=False)
@@ -89,14 +114,21 @@ class Crypto:
             mem = mem or 32768
             if ops > 16 or not 8 <= mem <= 262144:
                 raise FormatError("Argon2id parameters outside resource limits")
-            key = Argon2id(salt=salt, length=32, iterations=ops, lanes=1, memory_cost=mem).derive(
-                secret
-            )
         else:
             self.kdf = "pbkdf2"
             iterations = iterations or 1_000_000
             if iterations > 10_000_000:
                 raise FormatError("PBKDF2 iterations outside resource limits")
+        if sys.platform == "emscripten":
+            self._cipher = (
+                Cipher(secret, salt, ops, mem) if kdf == 0 else Cipher(secret, salt, iterations, 0)
+            )
+            return
+        if kdf == 0:
+            key = Argon2id(salt=salt, length=32, iterations=ops, lanes=1, memory_cost=mem).derive(
+                secret
+            )
+        else:
             key = hashlib.pbkdf2_hmac("sha256", secret, salt, iterations, 32)
         self._cipher = ChaCha20Poly1305(key)
 

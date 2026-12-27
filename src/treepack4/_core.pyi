@@ -1,8 +1,25 @@
+import sys
 from collections.abc import Callable
 from typing import Any, overload
 
 class FormatError(ValueError):
     pass
+
+if sys.platform == "emscripten":
+    class InvalidTag(Exception): ...
+
+    class Cipher:
+        def __init__(self, secret: bytes, salt: bytes, iterations: int, memory: int, /) -> None: ...
+        def encrypt(self, nonce: bytes, block: bytes, aad: bytes, /) -> bytes: ...
+        def decrypt(
+            self, nonce: bytes | memoryview, block: bytes | memoryview, aad: bytes, /
+        ) -> bytes: ...
+
+    class ZstdCodec:
+        @staticmethod
+        def frame_size(frame: bytes, /) -> int: ...
+        def compress(self, data: bytes, level: int, /) -> bytes: ...
+        def decompress(self, frame: bytes | memoryview, limit: int, /) -> bytes: ...
 
 HEADER_SIZE: int = 80
 

@@ -3,7 +3,7 @@ from contextlib import AbstractContextManager
 from http.server import ThreadingHTTPServer
 from os import PathLike
 from pathlib import Path
-from typing import Any, Literal, NamedTuple, TypeAlias
+from typing import Any, Literal, NamedTuple
 
 __all__ = [
     "ConflictError",
@@ -31,11 +31,11 @@ __all__ = [
     "squash",
 ]
 
-_Path: TypeAlias = str | PathLike[str]
-_Source: TypeAlias = _Path | bytes | Callable[[int, int], bytes]
-_Meta: TypeAlias = dict[str, Any]
-_Kdf: TypeAlias = Literal["argon2id", "pbkdf2"]
-_Mode: TypeAlias = Literal["range", "live"]
+_Path = str | PathLike[str]
+_Source = _Path | bytes | Callable[[int, int], bytes]
+_Meta = dict[str, Any]
+_Kdf = Literal["argon2id", "pbkdf2"]
+_Mode = Literal["range", "live"]
 
 class FormatError(ValueError): ...
 class IntegrityError(FormatError): ...

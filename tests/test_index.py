@@ -148,7 +148,7 @@ def test_scan_coalesces_only_directory_pages(tmp_path):
         assert len(r.files) == 32000
         windows = sorted((s, e) for s, e in reads if first <= s < stop)
         assert windows[0][0] == first and windows[-1][1] == stop
-        assert all(left[1] == right[0] for left, right in zip(windows, windows[1:], strict=False))
+        assert all(left[1] == right[0] for left, right in zip(windows, windows[1:]))
         assert all(e - s <= 1 << 20 for s, e in windows)
         assert len(reads) == len(windows) + 3
         reads.clear()

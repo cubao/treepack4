@@ -6,14 +6,13 @@ import hashlib
 import os
 import shutil
 import stat
+import sys
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
-import zstandard as zstd
-
 from . import _core
-from ._codec import MAX_INDEX, Crypto, IntegrityError, root_aad
+from ._codec import MAX_INDEX, Crypto, IntegrityError, compressor, frame_size, root_aad
 from ._codec import compress as zstd_compress
 from ._core import FOOTER_SIZE, HEADER_SIZE, FormatError
 from ._source import ConflictError, ImmutableError, file_lock
@@ -50,7 +49,19 @@ def _publish(path):
             yield stream
             _sync_handle(stream)
             stream.close()
-            if os.name == "nt":
+            if sys.platform == "emscripten":
+                # MEMFS has no hard links. Reserve the destination exclusively
+                # after staging succeeds, including if the name appeared meanwhile.
+                with scratch.open("rb") as src:
+                    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    try:
+                        with os.fdopen(fd, "wb") as dst:
+                            shutil.copyfileobj(src, dst, COPY_CHUNK)
+                            _sync_handle(dst)
+                    except BaseException:
+                        path.unlink()
+                        raise
+            elif os.name == "nt":
                 os.rename(scratch, path)  # Windows refuses an existing destination.
             else:
                 os.link(scratch, path)
@@ -73,7 +84,7 @@ class Writer:
         _check_level(level)
         self.level, self.page_size = level, page_size
         self._stream, self._crypto = stream, crypto
-        self._compressor = None
+        self._compressor = zstd_compress if level == 3 else None
         self._done = False
         self.commit = None
         if base is None:
@@ -124,12 +135,9 @@ class Writer:
         compressed = False
         payload = data
         if compress or (compress is None and len(data) >= 64):
-            if self.level == 3:
-                candidate = zstd_compress(data, self.level)
-            else:
-                if self._compressor is None:
-                    self._compressor = zstd.ZstdCompressor(level=self.level)
-                candidate = self._compressor.compress(data)
+            if self._compressor is None:
+                self._compressor = compressor(self.level)
+            candidate = self._compressor(data)
             if compress or len(candidate) < len(data):
                 compressed = True
                 payload = candidate
@@ -210,7 +218,7 @@ class Writer:
     def _encode_metadata(self, packed, aad):
         if len(packed) > MAX_INDEX:
             raise ValueError("index exceeds uncompressed limit")
-        stored = self._crypto.seal(zstd_compress(packed, 3), aad)
+        stored = self._crypto.seal(zstd_compress(packed), aad)
         if len(stored) > MAX_INDEX:
             raise ValueError("index exceeds stored limit")
         return stored
@@ -374,10 +382,7 @@ def _original_size(reader, path, entry):
         prefix = reader.read_raw_blob(path)[:18]
     else:
         prefix = reader.load_bytes(reader.blob_offset + s, reader.blob_offset + min(e, s + 18))
-    try:
-        size = zstd.frame_content_size(prefix)
-    except zstd.ZstdError as exc:
-        raise FormatError("invalid legacy zstd header") from exc
+    size = frame_size(prefix)
     return size if size >= 0 else len(reader.read_file(path))
 
 

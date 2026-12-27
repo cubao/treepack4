@@ -2,11 +2,25 @@
 
 TreePack stores a directory tree in a single random-access file. This package
 reads v1, v2, v3 and v4 and writes v4 only. Its C++17 index engine is exposed
-through nanobind. Python 3.10 or newer is required.
+through nanobind. Python 3.9 or newer is required.
 
 ```shell
 python -m pip install treepack4
 ```
+
+Binary wheels cover CPython 3.9–3.14 on Linux x86-64 (including
+manylinux2014), macOS arm64 and Windows x64. Pyodide wheels cover
+Python 3.13–3.15 on wasm32, including the preview runtime for 3.15.
+
+```python
+import micropip
+
+await micropip.install("treepack4")
+```
+
+The Pyodide wheels include compression and encryption. Pass bytes, a
+range callback or a virtual filesystem path to `Reader`. Keep a work file in
+one interpreter. Run the HTTP service on a native Python host.
 
 Directories store one name per child. A lookup follows the components of
 the requested path and loads directory pages on demand. Use `list_dir` for

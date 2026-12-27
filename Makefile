@@ -5,6 +5,7 @@ PYTHON_VERSION ?= 3.12
 UV ?= uv
 DIST_DIR ?= dist
 NUM_JOBS ?= 4
+MANYLINUX2014_ONLY ?= false
 export CMAKE_BUILD_PARALLEL_LEVEL := $(NUM_JOBS)
 
 .PHONY: help lint lint_install build test package install
@@ -14,6 +15,7 @@ help:
 	@echo "make build         install an editable build with test dependencies"
 	@echo "make test          run the Python suite"
 	@echo "make package       build a source archive and a wheel"
+	@echo "make pyodide       build and test the Pyodide wheels"
 	@echo "make install       install a regular build of this checkout"
 	@echo "make wasm          compile the shared C++ core with Emscripten"
 	@echo "make npm           build both npm packages and type declarations"
@@ -49,12 +51,17 @@ test: build
 package: $(PYTHON)
 	$(UV) build --python "$(PYTHON)" --out-dir "$(DIST_DIR)" --no-create-gitignore
 
+.PHONY: pyodide
+pyodide:
+	$(UV) tool run --python 3.12 --from cibuildwheel==4.4.0 cibuildwheel --platform pyodide --output-dir "$(DIST_DIR)"
+
 install: $(PYTHON)
 	$(UV) pip install --python "$(PYTHON)" --reinstall-package treepack4 .
 
 .PHONY: release_to_pypi release_to_npm
 release_to_pypi:
-	gh workflow run wheels.yml --repo cubao/treepack4 --ref dev -f publish=true
+	gh workflow run wheels.yml --repo cubao/treepack4 --ref dev -f publish=true \
+		-f manylinux2014_only="$(MANYLINUX2014_ONLY)"
 
 release_to_npm:
 	gh workflow run npm.yml --repo cubao/treepack4 --ref dev -f publish=true

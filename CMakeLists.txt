@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.18)
 project(treepack4 LANGUAGES CXX)
-find_package(Python 3.10 REQUIRED COMPONENTS Interpreter Development.Module)
+find_package(Python 3.9 REQUIRED COMPONENTS Interpreter Development.Module)
 find_package(nanobind CONFIG REQUIRED)
 execute_process(
     COMMAND "${Python_EXECUTABLE}" -c "import nlohmann_json; print(nlohmann_json.get_include())"
@@ -21,6 +21,9 @@ nanobind_add_module(
     cpp/encode.cpp)
 target_include_directories(_core SYSTEM PRIVATE "${JSON_INCLUDE}")
 target_compile_features(_core PRIVATE cxx_std_17)
+if(EMSCRIPTEN)
+    include(cmake/pyodide.cmake)
+endif()
 if(MSVC)
     target_compile_options(_core PRIVATE /permissive- /bigobj /utf-8)
     target_compile_definitions(_core PRIVATE NOMINMAX)

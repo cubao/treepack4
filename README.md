@@ -8,10 +8,10 @@ v4 的元数据在文件尾部。正式归档不可变，可以对整个文件�
 
 ## 安装与使用
 
-从项目根目录安装，需要 CPython 3.10 或更高版本和支持 C++17 的编译器。安装匹配的二进制 wheel 可以省去本地编译。
+需要 CPython 3.10 或更高版本。安装 PyPI 发行版时，pip 会优先选用匹配的二进制 wheel。从源码构建需要支持 C++17 的编译器，在项目根目录执行 `python -m pip install .`。
 
 ```sh
-python -m pip install .
+python -m pip install treepack4
 treepack4 pack ./project original.treepack
 treepack4 ls original.treepack
 treepack4 verify original.treepack

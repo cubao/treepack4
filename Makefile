@@ -22,7 +22,7 @@ help:
 	@echo "make viewer-dev    launch the viewer on localhost"
 	@echo "make viewer-test   exercise the built viewer in Chromium"
 	@echo "make npm-pack      pack and install-test both tarballs"
-	@echo "make npm-dry-run   check both tarballs without uploading"
+	@echo "make npm-dry-run   preflight both unpublished versions without uploading"
 	@echo "make npm-publish   publish the tested core and viewer to public npm"
 
 $(PYTHON):
@@ -58,8 +58,9 @@ WASM_FLAGS ?=
 NPM_REGISTRY ?= https://registry.npmjs.org/
 NPM_DIST ?= $(DIST_DIR)/npm
 NPM_FLAGS = --registry="$(NPM_REGISTRY)" --no-audit --no-fund --ignore-scripts
-CORE_TGZ = $(NPM_DIST)/cubao-treepack4-$(shell node -p "require('./npm/package.json').version").tgz
-VIEWER_TGZ = $(NPM_DIST)/cubao-treepack4-viewer-$(shell node -p "require('./viewer/package.json').version").tgz
+# npm can parse a relative path with one slash as a GitHub owner/repo pair.
+CORE_TGZ = $(abspath $(NPM_DIST))/cubao-treepack4-$(shell node -p "require('./npm/package.json').version").tgz
+VIEWER_TGZ = $(abspath $(NPM_DIST))/cubao-treepack4-viewer-$(shell node -p "require('./viewer/package.json').version").tgz
 NOTSHAPELY_TARBALL ?=
 
 .PHONY: wasm npm-deps npm npm-test npm-lint npm-pack npm-dry-run npm-publish viewer viewer-dev viewer-test

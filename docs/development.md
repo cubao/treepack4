@@ -89,7 +89,7 @@ python -m twine check --strict dist/*.tar.gz dist/*.whl
 | `make viewer-dev`、`make viewer` | 启动 Vite 本地服务器，或生成使用相对资源路径的 `build/demo/` |
 | `make viewer-test` | Chromium 访问生产构建，连接本地 Range、live 服务。装有可选依赖时验证地图与 GeoJSON，否则验证降级提示 |
 | `make npm-pack` | 在 `dist/npm/` 生成两份 tarball，安装到工作区之外，再验证 Node、类型声明和 Vite 打包 |
-| `make npm-dry-run` | 打包并对两个文件分别运行 `npm publish --dry-run`，不上传 |
+| `make npm-dry-run` | 对两个待发布的新版本做 `npm publish --dry-run`，不上传。已发布的版本会被 npm 拒绝 |
 
 在已有 `.venv` 里安装 Playwright，然后可一次执行与 CI 相同的检查。已安装 Chromium 时可指定 `PLAYWRIGHT_CHROMIUM`，省去下载浏览器。
 
@@ -97,7 +97,7 @@ python -m twine check --strict dist/*.tar.gz dist/*.whl
 make build
 uv pip install --python .venv/bin/python playwright
 .venv/bin/python -m playwright install chromium
-make npm-lint npm-test viewer-test npm-dry-run
+make npm-lint npm-test viewer-test npm-pack
 ```
 
 WASM 入口使用两条加载路径。异步读取器按需向 C++ 索引提供已验证的页。批量枚举时同时取得同一层缺失的页引用。工作文件的原始字节已在内存中，可在同步编辑时通过回调直接取得涉及的页。校验和整理使用按物理偏移排列的文件块，合并连续区间，默认保持文件编码。Zstandard 在 WASM 内运行。加密部分使用浏览器 Web Crypto、`hash-wasm` 和 `@noble/ciphers`。
@@ -109,7 +109,23 @@ WASM 入口使用两条加载路径。异步读取器按需向 C++ 索引提供�
 
 ### 发布到 npm
 
-两个包各自有独立清单。当前联合发布工作流用同一版本标签，先发布核心，再发布依赖它的查看器。发布前核对包名、版本、查看器依赖范围、公开发布授权及 npm 组织权限。不要把私有样本、环境凭据或本地依赖 tarball 放进 npm 包。
+[WebAssembly and viewer](../.github/workflows/npm.yml) 联合发布两个包，先发核心，再发依赖它的查看器。普通推送、拉取请求和手动分支构建都测试打包产物，保留两份 npm 压缩包与静态查看页。推送标签本身不会发布。
 
-- 本地使用 `npm login --registry=https://registry.npmjs.org/` 和 `npm whoami --registry=https://registry.npmjs.org/` 确认登录及权限。运行 `make npm-publish` 会测试、打包、预演并实际上传。默认指定公开 registry，不依赖机器上的镜像设置。
-- [WebAssembly and viewer](../.github/workflows/npm.yml) 在推送、合并请求和手动触发时构建并测试。普通构建仅留存两份 npm tarball 和静态查看页。要从 GitHub 发布，先为两个包配置 [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/)，指定 `npm.yml` 和 `npm` 环境。从匹配两个版本号的标签手动运行并选择 `publish`。只有发布任务具备 `id-token: write`，它直接上传通过验证的产物。
+两个包需要各自建立 [npm Trusted Publisher](https://docs.npmjs.com/trusted-publishers/)。用 `npm trust list @cubao/treepack4 --registry=https://registry.npmjs.org/` 核对核心包，再把包名换成 `@cubao/treepack4-viewer` 核对查看器。仓库填 `cubao/treepack4`，工作流文件名填 `npm.yml`，允许直接执行 `npm publish`。工作流使用 GitHub 环境 `npm`。npm 网站上的环境名可选，若限定环境，填同名的 `npm`。可在 GitHub 中为该环境限制部署标签和设置审批人。只有发布任务具备 `id-token: write`，无需长期 npm 令牌。
+
+**新建信任关系后，须在两天内通过该关系首次成功发布。** 逾期需重新配置，详见 [npm 的有效期说明](https://docs.npmjs.com/trusted-publishers/#trusted-publisher-configuration-expiry)。预演不会验证 OIDC 身份。
+
+1. 将 `npm/package.json` 和 `viewer/package.json` 更新为同一个尚未发布的版本，检查查看器对核心包的依赖范围，更新并提交根目录的 `package-lock.json`。在该提交上建立并推送匹配标签，例如版本 `0.1.1` 对应 `v0.1.1`。
+2. 从标签手动预演。下面的命令只构建、测试并检查两个版本的发布条件。
+
+   ```sh
+   gh workflow run npm.yml --ref v0.1.1 -f publish=false
+   ```
+
+3. 确认结果后，从同一标签正式发布。这次运行会重新构建并预演，再用 OIDC 上传本次测试通过的原始压缩包。
+
+   ```sh
+   gh workflow run npm.yml --ref v0.1.1 -f publish=true
+   ```
+
+本地发布可用 `npm login --registry=https://registry.npmjs.org/` 和 `npm whoami --registry=https://registry.npmjs.org/` 确认登录及权限。`make npm-publish` 会测试、打包、预演并实际上传。默认指定公开 registry，不依赖机器上的镜像设置。

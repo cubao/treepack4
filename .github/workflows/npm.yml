@@ -27,6 +27,12 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - name: Check that both package versions match the release tag
+        id: release
+        if: github.event_name == 'workflow_dispatch' && (inputs.publish || github.ref_type == 'tag')
+        run: |
+          test "$GITHUB_REF" = "refs/tags/v$(node -p "require('./npm/package.json').version")"
+          test "$GITHUB_REF" = "refs/tags/v$(node -p "require('./viewer/package.json').version")"
       - name: Prepare the native and browser toolchains
         run: |
           python -m pip install uv ninja
@@ -34,12 +40,11 @@ jobs:
           uv pip install playwright
           .venv/bin/python -m playwright install --with-deps chromium
       - name: Test WASM, Python interop, standalone viewer and external npm consumers
-        run: make npm-lint npm-test viewer-test npm-dry-run
-      - name: Check that both package versions match the release tag
-        if: github.event_name == 'workflow_dispatch' && inputs.publish
-        run: |
-          test "$GITHUB_REF" = "refs/tags/v$(node -p "require('./npm/package.json').version")"
-          test "$GITHUB_REF" = "refs/tags/v$(node -p "require('./viewer/package.json').version")"
+        # npm publish --dry-run rejects versions that already exist on npm.
+        # Always install-test the tarballs. Check version availability for releases only.
+        env:
+          PACK_TARGET: ${{ steps.release.outcome == 'success' && 'npm-dry-run' || 'npm-pack' }}
+        run: make npm-lint npm-test viewer-test "$PACK_TARGET"
       - uses: actions/upload-artifact@v7
         with:
           name: npm-tarballs
@@ -71,5 +76,5 @@ jobs:
       - name: Publish core then viewer using npm trusted publishing
         run: |
           version="${GITHUB_REF_NAME#v}"
-          npm publish "dist/cubao-treepack4-${version}.tgz" --access public --ignore-scripts --registry=https://registry.npmjs.org/
-          npm publish "dist/cubao-treepack4-viewer-${version}.tgz" --access public --ignore-scripts --registry=https://registry.npmjs.org/
+          npm publish "./dist/cubao-treepack4-${version}.tgz" --access public --ignore-scripts --registry=https://registry.npmjs.org/
+          npm publish "./dist/cubao-treepack4-viewer-${version}.tgz" --access public --ignore-scripts --registry=https://registry.npmjs.org/

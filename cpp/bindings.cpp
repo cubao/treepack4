@@ -241,8 +241,15 @@ void repack(const Index& index, Index& dest, nb::callable copy, nb::callable mis
 }
 } // namespace
 
+#ifdef __EMSCRIPTEN__
+void bind_pyodide(nb::module_& m);
+#endif
+
 NB_MODULE(_core, m) {
     nb::exception<FormatError>(m, "FormatError", PyExc_ValueError);
+#ifdef __EMSCRIPTEN__
+    bind_pyodide(m);
+#endif
     m.attr("HEADER_SIZE") = header_size;
     m.attr("FOOTER_SIZE") = footer_size;
     m.def("header", [](nb::bytes b) { return python(header(view(b))); });

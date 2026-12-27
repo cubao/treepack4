@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 import threading
 from contextlib import contextmanager, nullcontext
 from http.client import IncompleteRead
@@ -26,10 +27,17 @@ class ImmutableError(ValueError):
     """Only explicit local working files accept patches."""
 
 
+_wasm_lock = threading.RLock()
+
+
 @contextmanager
 def file_lock(file, *, exclusive=False):
     """Lock only while selecting a committed root or publishing an append."""
-    if os.name == "nt":
+    if sys.platform == "emscripten":
+        # Pyodide work files belong to a single interpreter. MEMFS lacks flock.
+        with _wasm_lock:
+            yield
+    elif os.name == "nt":
         import msvcrt
 
         fd = file.fileno()

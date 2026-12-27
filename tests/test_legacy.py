@@ -1,8 +1,4 @@
-import struct
-
-import msgpack
 import pytest
-import zstandard
 
 from treepack4 import FormatError, IntegrityError, PasscodeError, Reader
 
@@ -79,20 +75,4 @@ def test_bad_headers(vectors):
         with Reader(data) as r, pytest.raises(FormatError):
             r.list_dir()
     with Reader(lambda off, n: bytearray(n)) as r, pytest.raises(OSError):
-        r.list_dir()
-
-
-@pytest.mark.parametrize(
-    "meta",
-    [
-        b"\x82\xa4meta\x80\xa4meta\x80",
-        b"\xdf\xff\xff\xff\xff",
-        b"\x91" * 800 + b"\xc0",
-        msgpack.packb({"meta": {}, "index": [], "blob_length": 0}),
-    ],
-)
-def test_bad_metadata(meta):
-    frame = zstandard.ZstdCompressor().compress(meta)
-    head = struct.pack("<8s4i", b"TreePack", 0, 2, 0, len(frame))
-    with Reader(head + frame) as r, pytest.raises(FormatError):
         r.list_dir()

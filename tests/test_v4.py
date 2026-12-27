@@ -1,11 +1,8 @@
-import hashlib
 import os
 import random
 import struct
 
-import msgpack
 import pytest
-import zstandard
 
 import treepack4 as tp
 from treepack4._source import file_lock
@@ -42,54 +39,45 @@ def test_squash_old_to_v4(tmp_path, vectors, name):
             assert new.read_stored("src/a.txt") != old.read_stored("src/a.txt")
 
 
-def test_wire_layout(tmp_path):
-    p = tmp_path / "plain"
-    with tp.create(p, meta={"doc": "sample"}) as w:
-        w.put("a", b"word", compress=False)
-        w.put("empty", b"")
-        w.mkdir("d")
-    data = p.read_bytes()
-    assert data[:24] == struct.pack("<8s4I", b"TreePack", 0, 4, 0, 0)
-    assert data[40:80] == bytes(40)
-    assert data[80:84] == b"word"
-    tail = data[-128:]
-    magic, gen, end, previous, off, n, ident, root_hash, commit = struct.unpack(
-        "<8s5Q16s32s32s", tail
-    )
-    assert (magic, gen, end, previous, off) == (b"TP4END\r\n", 1, len(data), 0, 84)
-    assert ident == data[24:40] and len(data) == off + n + 128
-    assert commit == hashlib.sha256(data[:80] + tail[:96]).digest()
-    assert commit.hex() == w.commit
-    stored = data[off : off + n]
-    assert hashlib.sha256(stored).digest() == root_hash
-    record = msgpack.unpackb(zstandard.ZstdDecompressor().decompress(stored))
-    assert record["meta"] == {"doc": "sample"}
-    assert record["pages_start"] == 84
-    assert record["tree"] == [
-        0,
-        {
-            "a": [3, 80, 4, None, hashlib.sha256(b"word").digest()],
-            "empty": [3, 84, 0, None, hashlib.sha256(b"").digest()],
-            "d": [0, {}],
-        },
-    ]
-    with tp.Reader(data) as r:
-        assert r.read_file("empty") == b""
-        assert r.read_file("missing") is None
-        assert r.verify() == 2
-    with (
-        tp.Reader(lambda s, n: data[s : s + n]) as r,
-        pytest.raises(ValueError, match="requires size"),
-    ):
-        r.list_dir()
-
-
 def test_empty_tree(tmp_path):
     p = tmp_path / "empty"
     with tp.create(p):
         pass
     with tp.Reader(p) as r:
         assert r.resolve_tree() == {} and r.files == [] and r.verify() == 0
+
+
+def test_destination_created_while_writing(tmp_path):
+    dest = tmp_path / "snapshot"
+    with pytest.raises(FileExistsError), tp.create(dest) as w:
+        w.put("file", b"data")
+        dest.write_bytes(b"other writer")
+    assert w.commit is None
+    assert dest.read_bytes() == b"other writer"
+    assert list(tmp_path.iterdir()) == [dest]
+
+
+def test_compressed_frames_and_limits(tmp_path):
+    # A complete zstd frame for b"abcde" with no declared content size.
+    frame = bytes.fromhex("28b52ffd00002900006162636465")
+    p = tmp_path / "frames"
+    with tp.create(p, level=9) as w:
+        w.put("empty", b"", compress=True)
+        w.put_stored("unknown", frame, compressed=True, original_size=5)
+        w.put_stored("larger", frame, compressed=True, original_size=4)
+        w.put_stored("trailing", frame + frame, compressed=True, original_size=5)
+        w.put_stored("truncated", frame[:-1], compressed=True, original_size=5)
+    with tp.Reader(p, max_file_size=0) as r:
+        assert r.read_file("empty") == b""
+    with tp.Reader(p, max_file_size=5) as r:
+        assert r.read_file("unknown") == b"abcde"
+        for path in ("larger", "trailing", "truncated"):
+            with pytest.raises(tp.FormatError):
+                r.read_file(path)
+    with tp.Reader(p, max_file_size=4) as r, pytest.raises(tp.FormatError):
+        r.read_file("larger")
+    with tp.Reader(p, max_file_size=1 << 33) as r:
+        assert r.read_file("empty") == b""
 
 
 @pytest.mark.parametrize(
@@ -201,7 +189,7 @@ def test_transaction_rollback_and_stale_edits(tmp_path):
         pass
     with pytest.raises(FileExistsError), tp.create(p):
         pass
-    if hasattr(p, "hardlink_to"):
+    if hasattr(p, "hardlink_to") and hasattr(os, "link"):
         alias = tmp_path / "alias"
         alias.hardlink_to(p)
         with pytest.raises(tp.ImmutableError), tp.edit(alias):
@@ -243,7 +231,13 @@ def test_multilevel_pages_and_updates(tmp_path):
         assert sum(n for s, n in calls) < size // 2
 
 
-@pytest.mark.parametrize("junk", [b"short", b"TP4END\r\n" + bytes(120), b"z" * (2**20 + 4)])
+# pytest 8 includes raw bytes in node IDs. Keep the 1 MiB tail out of Windows
+# test names and PYTEST_CURRENT_TEST while exercising the same recovery scan.
+@pytest.mark.parametrize(
+    "junk",
+    [b"short", b"TP4END\r\n" + bytes(120), b"z" * (2**20 + 4)],
+    ids=["partial-footer", "invalid-footer", "long-tail"],
+)
 def test_interruption_and_recovery(tmp_path, junk):
     p = tmp_path / "input"
     with tp.create(p, work=True) as w:

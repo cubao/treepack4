@@ -78,7 +78,7 @@ def benchmark(source: Path, samples: int):
                 assert reader.stat(p) is not None
                 traces.append((len(reads), sum(reads)))
         metrics["stat_calls_median"], metrics["stat_bytes_median"] = map(
-            statistics.median, zip(*traces, strict=True)
+            statistics.median, zip(*traces)
         )
 
     with tempfile.TemporaryDirectory(prefix="tp4-benchmark-") as directory:

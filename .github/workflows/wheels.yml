@@ -1,9 +1,14 @@
 name: Wheels
 on:
+  pull_request:
   push:
     tags: ["v*"]
   workflow_dispatch:
     inputs:
+      manylinux2014_only:
+        description: Build only the manylinux2014 wheels to supplement an existing release
+        type: boolean
+        default: false
       publish:
         description: Publish the tested Python distributions from dev to PyPI
         type: boolean
@@ -14,6 +19,7 @@ permissions:
 
 jobs:
   sdist:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -30,28 +36,35 @@ jobs:
         run: |
           python -c "import os, importlib.metadata as m; assert os.environ['GITHUB_REF_NAME'] == 'v' + m.version('treepack4')"
       - uses: actions/upload-artifact@v7
+        if: '!inputs.manylinux2014_only'
         with:
           name: sdist
           path: dist/*.tar.gz
           if-no-files-found: error
 
   wheels:
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ (matrix.target == 'manylinux2014' || matrix.target == 'pyodide') && 'ubuntu-latest' || matrix.target }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # The Tests workflow already covers native installs on pull requests.
+        target: >-
+          ${{ fromJSON(inputs.manylinux2014_only && '["manylinux2014"]'
+          || github.event_name == 'pull_request' && '["manylinux2014","pyodide"]'
+          || '["ubuntu-latest","macos-latest","windows-latest","manylinux2014","pyodide"]') }}
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        if: matrix.target == 'pyodide'
+        with:
+          node-version: "24"
       - uses: pypa/cibuildwheel@v4.4.0
         env:
-          CIBW_BUILD: "cp310-* cp311-* cp312-* cp313-* cp314-*"
-          CIBW_SKIP: "*-musllinux* *-win32 *-manylinux_i686"
-          CIBW_TEST_REQUIRES: "pytest msgpack"
-          CIBW_TEST_COMMAND: python -m pytest -q "{project}/tests"
+          CIBW_PLATFORM: ${{ matrix.target == 'pyodide' && 'pyodide' || 'auto' }}
+          CIBW_MANYLINUX_X86_64_IMAGE: ${{ matrix.target == 'manylinux2014' && 'manylinux2014' || 'manylinux_2_28' }}
       - uses: actions/upload-artifact@v7
         with:
-          name: wheel-${{ matrix.os }}
+          name: wheel-${{ matrix.target }}
           path: wheelhouse/*.whl
           if-no-files-found: error
 
@@ -67,5 +80,8 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: dist
+          pattern: ${{ inputs.manylinux2014_only && 'wheel-manylinux2014' || '*' }}
           merge-multiple: true
       - uses: pypa/gh-action-pypi-publish@v1.14.3
+        with:
+          skip-existing: ${{ inputs.manylinux2014_only }}

@@ -1,0 +1,65 @@
+{
+  "name": "@cubao/treepack4-viewer",
+  "version": "0.1.0",
+  "description": "A framework-independent TreePack archive browser, previewer and file comparison component",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./element": {
+      "types": "./dist/element.d.ts",
+      "import": "./dist/element.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "sideEffects": [
+    "./dist/element.js"
+  ],
+  "scripts": {
+    "build": "node assemble.mjs && tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@cubao/treepack4": "^0.1.0",
+    "@msgpack/msgpack": "^3.1.3",
+    "diff": "^8.0.3",
+    "dompurify": "^3.3.1",
+    "fflate": "^0.8.2",
+    "jsonc-parser": "^3.3.1",
+    "katex": "^0.19.3",
+    "lucide": "^0.577.0",
+    "marked": "^18.0.0",
+    "modern-monaco": "0.5.0"
+  },
+  "peerDependencies": {
+    "@cubao/notshapely": "^0.6.3"
+  },
+  "peerDependenciesMeta": {
+    "@cubao/notshapely": {
+      "optional": true
+    }
+  },
+  "keywords": [
+    "treepack",
+    "web-component",
+    "viewer",
+    "geobuf",
+    "markdown"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cubao/treepack4.git",
+    "directory": "viewer"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  }
+}

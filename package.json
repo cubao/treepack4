@@ -1,0 +1,25 @@
+{
+  "name": "treepack4-workspace",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "npm",
+    "viewer"
+  ],
+  "scripts": {
+    "build": "npm run build --workspace @cubao/treepack4 && npm run build --workspace @cubao/treepack4-viewer",
+    "test": "node --test web-tests/*.test.mjs",
+    "demo": "vite viewer/demo",
+    "demo:build": "vite build viewer/demo --outDir ../../build/demo --emptyOutDir --base=./",
+    "format": "prettier --write package.json tsconfig.json npm/package.json npm/tsconfig.json npm/assemble.mjs npm/src viewer/package.json viewer/tsconfig.json viewer/assemble.mjs viewer/src viewer/demo web-tests",
+    "lint": "prettier --check package.json tsconfig.json npm/package.json npm/tsconfig.json npm/assemble.mjs npm/src viewer/package.json viewer/tsconfig.json viewer/assemble.mjs viewer/src viewer/demo web-tests"
+  },
+  "devDependencies": {
+    "prettier": "^3.6.2",
+    "typescript": "~6.0.3",
+    "vite": "^8.0.0"
+  },
+  "engines": {
+    "node": ">=22.13"
+  }
+}

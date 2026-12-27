@@ -27,7 +27,9 @@ sdist.include = [
 sdist.exclude = [
     ".venv*", "build", "dist", "*.treepack", "*.tp4", "**/__pycache__/**", "**/*.pyc",
     "docs/research", "docs/design", "docs/README.md", "docs/verification.md",
-    "docs/development.md", ".github", "AGENTS.md", "/README.md",
+    "docs/development.md", "docs/web.md", ".github", "AGENTS.md", "/README.md",
+    "wasm", "npm", "viewer", "web-tests", "node_modules", "package.json", "package-lock.json",
+    "Makefile", "tsconfig.json", ".prettierrc.json",
 ]
 
 [tool.pytest.ini_options]

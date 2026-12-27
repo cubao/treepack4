@@ -120,6 +120,10 @@ class Index {
         loader_ = std::move(loader);
     }
     const Node* find(View path) const;
+    // Asynchronous frontends may fetch a batch of encoded references, check
+    // their digests, then feed decoded frames into the same native cache.
+    const Node* cached(const Node& page) const;
+    const Node& supply(Size start, Size end, View digest, View raw) const;
     void visit(View path, bool recursive, const Visit& emit) const;
     void put(const std::string& path, Node entry);
     void mkdir(const std::string& path);

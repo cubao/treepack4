@@ -1,0 +1,336 @@
+"""Exercise the built demo with synthetic archives and loopback HTTP servers."""
+
+import argparse
+import os
+import struct
+import tempfile
+from contextlib import ExitStack, contextmanager
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Thread
+from urllib.parse import urlencode, urlsplit
+from zipfile import ZipFile
+
+import msgpack
+from playwright.sync_api import expect, sync_playwright
+
+from treepack4 import create, serve
+
+
+class Static(SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
+@contextmanager
+def running(server):
+    with server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield server
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def button(page, name):
+    return page.get_by_role("button", name=name, exact=True)
+
+
+def entry(page, path):
+    return page.get_by_role("treeitem", name=path, exact=True)
+
+
+def choose(page, path, *, comparing=False):
+    button(page, "Compare archives" if comparing else "Open archive").click()
+    page.locator("dialog input[type=file]").set_input_files(path)
+
+
+def sample(page, root, assets, geobuf):
+    page.goto(root)
+    expect(page.locator(".markdown h1")).to_have_text("North Coast Survey")
+    expect(page.locator(".markdown img")).to_have_js_property("complete", True)
+    assert page.locator(".markdown img").evaluate("img=>img.naturalWidth") == 1000
+    assert any("treepack4-" in url and url.endswith(".wasm") for url in assets)
+    assert not any("notshapely-" in url or "editor-core" in url for url in assets)
+    page.locator(".markdown img").dblclick()
+    button(page, "Zoom in").click()
+    expect(page.locator(".zoom-label")).to_have_text("130%")
+    page.keyboard.press("Escape")
+    button(page, "Document outline").click()
+    button(page, "Method").click()
+    expect(page.locator("math")).to_have_count(1)
+    assert "anchor=method" in page.url
+    button(page, "Document outline").click()
+    page.get_by_role("searchbox", name="Filter rows").fill("quiet")
+    expect(page.locator("tbody tr:visible")).to_have_count(1)
+    page.get_by_role("searchbox", name="Filter rows").fill("")
+    button(page, "Sort Depth (m)").click()
+    expect(page.locator("tbody tr").first).to_contain_text("Alder Creek")
+    button(page, "Expand table").click()
+    expect(page.locator("dialog table")).to_be_visible()
+    page.keyboard.press("Escape")
+    entry(page, "data/stations.geobuf").click()
+    if geobuf:
+        expect(page.locator(".geo-map .pan circle")).to_have_count(4)
+        expect(page.locator(".geo-map")).to_contain_text("Cedar Point")
+        expect(page.locator(".view-lines")).to_contain_text("FeatureCollection")
+        expect(page.locator(".view-lines")).to_contain_text("-123.214")
+        assert any("notshapely-" in u and u.endswith(".wasm") for u in assets)
+    else:
+        expect(page.locator(".notice")).to_contain_text("@cubao/notshapely")
+    button(page, "Bytes").click()
+    expect(page.locator(".hex")).to_contain_text("00000000")
+    button(page, "Properties").click()
+    expect(page.locator(".property-card")).to_contain_text("248 B")
+    page.keyboard.press("Control+k")
+    finder = page.get_by_role("searchbox", name="Search paths")
+    finder.fill("summary")
+    expect(page.locator(".match")).to_have_count(1)
+    finder.press("Enter")
+    expect(page.locator(".view-lines")).to_contain_text("statistics")
+    expect(entry(page, "scripts/summary.py")).to_have_attribute("aria-selected", "true")
+    button(page, "Toggle word wrap").click()
+    button(page, "Toggle minimap").click()
+    button(page, "Switch theme").click()
+    expect(page.locator(".tp")).to_have_attribute("data-theme", "dark")
+    page.go_back()
+    expect(page.locator(".trail")).to_contain_text("stations.geobuf")
+    button(page, "Switch theme").click()
+    entry(page, "README.md").click()
+    button(page, "Source").click()
+    expect(page.locator(".view-lines")).to_contain_text("North")
+    assert "preview=false" in page.url
+    page.reload()
+    expect(page.locator(".view-lines")).to_contain_text("North")
+    button(page, "Preview").click()
+    page.set_viewport_size({"width": 390, "height": 810})
+    expect(page.locator(".sidebar")).to_be_hidden()
+    button(page, "Toggle file tree").click()
+    entry(page, "field-notes.md").click()
+    expect(page.locator(".sidebar")).to_be_hidden()
+    expect(page.locator(".markdown h1")).to_have_text("Field notes")
+    page.set_viewport_size({"width": 1330, "height": 800})
+    print("Browser: sample, deferred assets, preview, search, theme, mobile and history passed")
+
+
+def embedded(page):
+    result = page.evaluate(
+        """async () => {
+        const reader = document.querySelector('treepack-viewer').viewer.reader;
+        let release,started;
+        const wait = new Promise(done => { started=done });
+        const tree = new Proxy(reader, {get(target, prop) {
+            if (prop === "readFile") return path => {
+                if (path !== "field-notes.md") return reader.readFile(path);
+                started();
+                return new Promise(resolve => { release=resolve });
+            };
+            const value = Reflect.get(target,prop);
+            return typeof value === "function" ? value.bind(target) : value;
+        }});
+        const extra = document.createElement("treepack-viewer");
+        extra.style.height="480px";
+        extra.source=tree;
+        document.body.append(extra);
+        await new Promise(resolve=>extra.addEventListener("treepack-mount",resolve,{once:true}));
+        const view=extra.viewer;
+        await view.ready;
+        const earlier=view.select("field-notes.md");
+        await wait;
+        const changed=new Promise(resolve=>extra.addEventListener("treepack-select",resolve,{once:true}));
+        extra.setAttribute("path","README.md");
+        await changed;
+        release(new TextEncoder().encode("# Late result"));
+        await earlier;
+        const title=extra.shadowRoot.querySelector(".markdown h1").textContent;
+        const preserved=extra.viewer===view;
+        extra.remove();
+        return [title, preserved, !extra.viewer, (await reader.listDir()).length>0];
+        }"""
+    )
+    assert result == ["North Coast Survey", True, True, True]
+    print("Browser: custom element, late result suppression and caller-owned reader passed")
+
+
+def fixture(folder):
+    (folder / "sub").mkdir()
+    (folder / "sub" / "hello + 你好.txt").write_bytes(b"hello\n")
+    (folder / "empty.txt").write_bytes(b"")
+    (folder / "extra").mkdir()
+    (folder / "extra" / "large.bin").write_bytes(b"0123456789" * 6000)
+    (folder / "pic.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60">'
+        '<circle cx="30" cy="30" r="21" fill="green"/></svg>'
+    )
+    (folder / "README.md").write_text(
+        "# Local test\n\n[open](sub/hello%20%2B%20%E4%BD%A0%E5%A5%BD.txt)\n\n"
+        "![logo](pic.svg)\n\n## Hello!\n\n## Hello!\n\n"
+        '<script>window.unwanted=1</script><img src="https://blocked.invalid/p.png">'
+        '<a href="javascript:void(0)">disabled</a><iframe src="https://blocked.invalid"></iframe>'
+    )
+    (folder / "sub" / "style.css").write_text(
+        "h1{color:rgb(7, 27, 36);background-image:url(../pic.svg)}"
+    )
+    (folder / "view.html").write_text(
+        '<link rel="stylesheet" href="sub/style.css"><h1>Offline</h1><img src="pic.svg">'
+        '<script>parent.unwanted=2</script><img src="https://blocked.invalid/p.png">'
+        '<style>body{background:url("https://blocked.invalid/t.png")}</style>'
+    )
+    (folder / "message.msgpack").write_bytes(msgpack.packb({"name": "MessagePack"}))
+    header = b"{'descr': '<i4', 'fortran_order': False, 'shape': (120,), }"
+    header += b" " * ((-len(header) - 11) % 64) + b"\n"
+    data = b"\x93NUMPY\x01\x00" + struct.pack("<H", len(header)) + header
+    (folder / "matrix.npy").write_bytes(data + struct.pack("<120i", *range(120)))
+    with ZipFile(folder / "matrices.npz", "w") as out:
+        out.write(folder / "matrix.npy", "depths.npy")
+
+
+def remote(page, root, endpoint, live, folder, requests):
+    url = root + "#" + urlencode({"treepack": endpoint, "live": int(live)})
+    start = len(requests)
+    page.goto(url)
+    expect(page.locator(".markdown h1")).to_have_text("Local test")
+    expect(page.locator(".markdown img[src]").first).to_have_js_property("complete", True)
+    expect(page.locator(".markdown h2")).to_have_count(2)
+    expect(page.locator(".markdown h2").last).to_have_id("hello-1")
+    expect(
+        page.locator(".markdown script, .markdown iframe, .markdown a[href^=javascript]")
+    ).to_have_count(0)
+    urls = [s for s in requests[start:] if s.startswith(endpoint)]
+    if live:
+        assert any("/list?" in u for u in urls)
+        assert not any("path=extra" in u or "path=sub" in u for u in urls)
+    else:
+        assert len(urls) >= 3
+    page.get_by_role("link", name="open", exact=True).click()
+    expect(page.locator(".view-lines")).to_contain_text("hello")
+    expect(entry(page, "sub/hello + 你好.txt")).to_have_attribute("aria-selected", "true")
+    assert "%2B" in page.url
+    with page.expect_download() as item:
+        button(page, "Download file").click()
+    assert item.value.suggested_filename == "hello + 你好.txt"
+    assert item.value.path().read_bytes() == b"hello\n"
+    entry(page, "empty.txt").click()
+    with page.expect_download() as item:
+        button(page, "Download file").click()
+    assert item.value.path().read_bytes() == b""
+    entry(page, "view.html").click()
+    frame = page.frame_locator("iframe")
+    expect(frame.locator("h1")).to_have_text("Offline")
+    expect(frame.locator("h1")).to_have_css("color", "rgb(7, 27, 36)")
+    assert "data:image/svg+xml" in frame.locator("h1").evaluate(
+        "node => getComputedStyle(node).backgroundImage"
+    )
+    expect(frame.locator("img").first).to_have_js_property("naturalWidth", 120)
+    expect(page.locator("iframe")).to_have_attribute("sandbox", "")
+    assert page.evaluate("window.unwanted") is None
+    assert not any("blocked.invalid" in u for u in requests)
+    entry(page, "message.msgpack").click()
+    expect(page.locator(".view-lines")).to_contain_text("MessagePack")
+    for name in ("matrix.npy", "matrices.npz"):
+        entry(page, name).click()
+        expect(page.locator(".array-view tbody tr")).to_have_count(100)
+        expect(page.locator(".array-view")).to_contain_text("100 / 120")
+    if live:
+        (folder / "sub" / "hello + 你好.txt").write_bytes(b"changed\n")
+        entry(page, "sub/hello + 你好.txt").click()
+        expect(page.locator(".notice")).to_contain_text("changed")
+        button(page, "Retry").click()
+        expect(page.locator(".view-lines")).to_contain_text("changed")
+    print(
+        "Browser:", "live" if live else "range", "files, subresources, sandbox and downloads passed"
+    )
+
+
+def compare_and_review(page, folder):
+    a, b = folder / "a.treepack", folder / "b.treepack"
+    for idx, path in enumerate((a, b)):
+        with create(path, passcode="local-demo" if idx == 0 else None, kdf="pbkdf2") as writer:
+            writer.put("README.md", b"# Coast\n\n" + (b"two" if idx else b"one"))
+            writer.put("new.txt" if idx else "old.txt", b"")
+            data = bytearray(256)
+            if idx:
+                data[42] = 1
+                data[183] = 2
+            writer.put("binary.bin", bytes(data))
+    choose(page, a)
+    for code in ("wrong", "local-demo"):
+        page.get_by_label("Passcode").fill(code)
+        button(page, "Unlock").click()
+        if code == "wrong":
+            expect(page.locator("dialog")).to_contain_text("rejected")
+    expect(page.locator(".markdown h1")).to_have_text("Coast")
+    assert "local-demo" not in page.url
+    assert "local-demo" not in page.evaluate("JSON.stringify(localStorage)")
+    button(page, "Toggle notes").click()
+    page.locator("textarea").fill("Check this location")
+    page.locator(".note-form button[aria-label='Add note']").click()
+    expect(page.locator(".note")).to_have_count(1)
+    with page.expect_download() as review:
+        button(page, "Export review ZIP").click()
+    with ZipFile(review.value.path()) as archive:
+        assert b"Check this location" in archive.read("review.json")
+        assert b"local-demo" not in archive.read("review.md")
+    button(page, "Close notes").click()
+    choose(page, b, comparing=True)
+    expect(page.locator(".diff-line.deleted")).to_contain_text("one")
+    expect(page.locator(".diff-line.added")).to_contain_text("two")
+    page.get_by_label("Comparison", exact=True).select_option("unified")
+    expect(page.locator(".unified")).to_be_visible()
+    entry(page, "binary.bin").click()
+    expect(page.locator(".compare-bar")).to_contain_text("2 byte differences · first at 42")
+    button(page, "Next difference").click()
+    expect(page.locator(".byte-nav")).to_contain_text("2 / 2")
+    entry(page, "new.txt").click()
+    expect(page.locator(".compare-bar")).to_contain_text("Added")
+    button(page, "Swap sides").click()
+    expect(page.locator(".compare-bar")).to_contain_text("Removed")
+    button(page, "Close comparison").click()
+    expect(page.locator(".compare-view")).to_have_count(0)
+    print("Browser: local upload, encrypted retry, notes ZIP, text and byte comparison passed")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--geobuf", action="store_true", help="require the optional Geobuf peer")
+    args = parser.parse_args()
+    with ExitStack() as stack:
+        folder = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        fixture(folder)
+        handler = partial(Static, directory="build/demo")
+        server = stack.enter_context(running(ThreadingHTTPServer(("127.0.0.1", 0), handler)))
+        root = f"http://127.0.0.1:{server.server_port}/"
+        normal = stack.enter_context(running(serve(folder, origin=root[:-1])))
+        live = stack.enter_context(running(serve(folder, mode="live", origin=root[:-1])))
+        pw = stack.enter_context(sync_playwright())
+        browser = pw.chromium.launch(executable_path=os.getenv("PLAYWRIGHT_CHROMIUM"))
+        stack.callback(browser.close)
+        page = browser.new_page(viewport={"width": 1330, "height": 800}, color_scheme="light")
+        page.set_default_timeout(10000)
+        expect.set_options(timeout=10000)
+        errors, requests = [], []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.on("request", lambda request: requests.append(request.url))
+        page.route(
+            "**/*",
+            lambda route: (
+                route.continue_()
+                if urlsplit(route.request.url).hostname == "127.0.0.1"
+                else route.abort()
+            ),
+        )
+        sample(page, root, requests, args.geobuf)
+        embedded(page)
+        for endpoint, is_live in [(normal.url, False), (live.url, True)]:
+            page.goto("about:blank")
+            remote(page, root, endpoint, is_live, folder, requests)
+        compare_and_review(page, folder)
+        assert not errors, errors
+        print("Browser: no page errors")
+
+
+if __name__ == "__main__":
+    main()

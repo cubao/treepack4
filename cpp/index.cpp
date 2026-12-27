@@ -173,22 +173,32 @@ void Index::check_idle() const {
         throw std::runtime_error("index is in use by an active operation");
 }
 
+const Node* Index::cached(const Node& node) const {
+    auto it = cache_.find({node.start, node.end});
+    if (it == cache_.end())
+        return nullptr;
+    require(it->second.first == node.sha(), "conflicting page digests");
+    return &it->second.second;
+}
+
+const Node& Index::supply(Size start, Size end, View digest, View raw) const {
+    auto child = decode_page(raw, version_, version_ == 4 ? start : record_.blob_length, encrypted_,
+                             record_.pages_start);
+    auto it =
+        cache_.try_emplace(std::make_pair(start, end), std::string(digest), std::move(child)).first;
+    require(it->second.first == digest, "conflicting page digests");
+    return it->second.second;
+}
+
 const Node& Index::resolve(const Node& node) const {
     if (node.kind != Kind::Page)
         return node;
-    const auto bounds = std::make_pair(node.start, node.end);
-    auto it = cache_.find(bounds);
-    if (it == cache_.end()) {
-        require(bool(loader_), "missing index source");
-        Borrow borrow(active_);
-        auto raw = loader_(node.start, node.end, node.sha());
-        auto child = decode_page(raw, version_, version_ == 4 ? node.start : record_.blob_length,
-                                 encrypted_, record_.pages_start);
-        it =
-            cache_.emplace(bounds, std::make_pair(std::string(node.sha()), std::move(child))).first;
-    }
-    require(it->second.first == node.sha(), "conflicting page digests");
-    return it->second.second;
+    if (auto* page = cached(node))
+        return *page;
+    require(bool(loader_), "missing index source");
+    Borrow borrow(active_);
+    auto raw = loader_(node.start, node.end, node.sha());
+    return supply(node.start, node.end, node.sha(), raw);
 }
 
 // A lookup walks string views of the original path. No temporary vector of

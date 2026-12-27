@@ -1,0 +1,161 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { create, open, openLive, HTTPError, FormatError, SourceChanged } from "@cubao/treepack4";
+import { legacy, golden } from "./vectors.mjs";
+
+const endpoint = "https://example.test/data?query=one%2Btwo";
+function ranges(data, hook = () => {}) {
+  const logs = [];
+  const fetch = async (url, init) => {
+    const range = init.headers.get("range");
+    assert.ok(range);
+    const [start, stop] = range.replace("bytes=", "").split("-").map(Number);
+    const end = Math.min(stop + 1, data.length);
+    const headers = new Headers({
+      "Content-Range": "bytes " + start + "-" + (end - 1) + "/" + data.length,
+      "Content-Length": String(end - start),
+      ETag: '"stable"',
+    });
+    logs.push({ url, init, start, end });
+    hook(headers, logs.length);
+    return new Response(data.subarray(start, end), { status: 206, headers });
+  };
+  return { logs, fetch };
+}
+test("GET reads a head and a bounded tail, pins ETag and requests a narrow data range", async () => {
+  const w = await create();
+  const source = randomBytes(1 << 19);
+  const bytes = w.put("file", source, { compress: false }).finish();
+  const server = ranges(bytes);
+  const r = await open(endpoint, {
+    fetch: server.fetch,
+    headers: { Range: "invalid", Authorization: "test" },
+  });
+  assert.equal(r.version, 4);
+  assert.equal(server.logs.length, 2);
+  const [first, last] = server.logs;
+  assert.equal(first.start, 0);
+  assert.equal(first.end, 80);
+  assert.equal(first.init.redirect, "error");
+  assert.equal(first.init.credentials, "omit");
+  assert.equal(first.init.headers.get("authorization"), "test");
+  assert.equal(last.init.headers.get("if-match"), '"stable"');
+  assert.equal(last.end, bytes.length);
+  assert.equal(last.end - last.start, 8320);
+  assert.deepEqual(await r.readRange("file", 1, 8), Uint8Array.from(source.slice(1, 8)));
+  assert.equal(server.logs.at(-1).start, 81);
+  assert.equal(server.logs.at(-1).end, 88);
+  assert.equal(r.bytesRead, 8407);
+  r.close();
+});
+test("200 fallback is one bounded read, never a repeated whole-archive download", async () => {
+  for (const data of [legacy.one, legacy.browse, golden]) {
+    let calls = 0;
+    const fetch = async () => {
+      calls++;
+      return new Response(data);
+    };
+    const r = await open(endpoint, { fetch });
+    await r.verify();
+    assert.equal(r.bytesRead, data.length);
+    assert.equal(calls, 1);
+    r.close();
+    for (const maxFullDownload of [0, data.length - 1])
+      await assert.rejects(open(endpoint, { fetch, maxFullDownload }), FormatError);
+  }
+});
+test("fail closed for truncated, encoded, misaligned, stale and unauthorized HTTP responses", async () => {
+  for (const [field, value, error] of [
+    ["Content-Length", "2", FormatError],
+    ["Content-Range", "bytes 2-7/717", FormatError],
+    ["Content-Range", "xyz", FormatError],
+    ["Content-Encoding", "gzip", FormatError],
+    ["ETag", '"new"', SourceChanged],
+  ]) {
+    const { fetch } = ranges(golden, (h, i) => {
+      if (i === 2) h.set(field, value);
+    });
+    await assert.rejects(open(endpoint, { fetch }), error);
+  }
+  for (const status of [401, 403, 404, 409, 410, 412, 416, 503]) {
+    let attempts = 0;
+    await assert.rejects(
+      open(endpoint, {
+        fetch: async () => {
+          attempts++;
+          return new Response("private", { status });
+        },
+      }),
+      (e) => {
+        assert.ok(!e.message.includes("private"));
+        return [409, 410, 412].includes(status)
+          ? e instanceof SourceChanged
+          : e instanceof HTTPError && e.status === status;
+      },
+    );
+    assert.equal(attempts, 1);
+  }
+  for (const url of ["file:///archive", "https://name:pass@example.test"])
+    await assert.rejects(open(url), /HTTP/);
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(open(endpoint, { fetch: ranges(golden).fetch, signal: controller.signal }), {
+    name: "AbortError",
+  });
+});
+
+test("live directory lists one level at a time, preserves URLs, and stops on conflict", async () => {
+  let invalid = false;
+  const seen = [];
+  const fetch = async (url, init) => {
+    seen.push(url.pathname);
+    assert.equal(url.searchParams.get("query"), "one+two");
+    assert.equal(init.headers.get("x-test"), "value");
+    if (url.pathname === "/data") return Response.json({ version: 1, session: "example_01" });
+    if (invalid) return new Response(null, { status: 409 });
+    const path = url.searchParams.get("path");
+    if (url.pathname.endsWith("/list"))
+      return Response.json(path ? [["a + 文", "file_blob"]] : [["f", "dir"]]);
+    if (path !== "f/a + 文") return new Response(null, { status: 404 });
+    if (url.pathname.endsWith("stat"))
+      return Response.json({ type: "file_blob", original_size: 3 });
+    if (init.headers.has("range")) {
+      assert.equal(init.headers.get("range"), "bytes=1-2");
+      return new Response("bc", { status: 206, headers: { "content-range": "bytes 1-2/3" } });
+    }
+    return new Response("abc");
+  };
+  const r = await openLive(endpoint, { fetch, headers: { "x-test": "value" } });
+  assert.equal(r.version, "live");
+  assert.deepEqual(await r.listDir(), [{ type: "dir", name: "f" }]);
+  assert.deepEqual(seen, ["/data", "/data/example_01/list"]);
+  assert.deepEqual(await r.files(), ["f/a + 文"]);
+  assert.equal(await r.stat("missing"), null);
+  assert.equal(await r.readFile("missing"), null);
+  assert.equal((await r.readRange("f/a + 文", 0, 0)).length, 0);
+  assert.deepEqual(await r.readFile("f/a + 文"), new TextEncoder().encode("abc"));
+  assert.deepEqual(await r.readRange("f/a + 文", 1, 3), new TextEncoder().encode("bc"));
+  invalid = true;
+  await assert.rejects(r.listDir("f"), SourceChanged);
+  const n = seen.length;
+  await assert.rejects(r.readFile("f/a + 文"), SourceChanged);
+  assert.equal(seen.length, n);
+  r.close();
+});
+test("closing during page load does not resume a deleted C++ object", async () => {
+  let release;
+  const r = await open(
+    (offset, n) =>
+      offset === 404
+        ? new Promise((resolve) => {
+            release = () => resolve(golden.subarray(offset, offset + n));
+          })
+        : golden.subarray(offset, offset + n),
+    { size: golden.length },
+  );
+  const task = r.stat("src/a");
+  r.close();
+  release();
+  await assert.rejects(task, /closed/);
+});

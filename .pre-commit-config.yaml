@@ -13,3 +13,4 @@ repos:
     rev: v19.1.7
     hooks:
       - id: clang-format
+        files: '\.(c|h|cc|cpp|hpp)$'

@@ -5,10 +5,11 @@
 | 入口 | 内容 |
 | --- | --- |
 | [使用指南](usage.md) | 安装、按需读取、解析引用、编辑、加密、整理与恢复 |
+| [浏览器和 Node.js](web.md) | WASM 核心、独立查看器、Vue 集成、Geobuf、目录服务 |
 | [v4 文件规范](spec/v4.md)和[两代提交样例](spec/vector.md) | 头尾、绝对偏移、目录页、文件块和加密封装 |
 | [目录服务协议](spec/serve.md) | 普通 HTTP Range、逐层 live、会话与错误 |
 | [验证记录](verification.md) | 兼容性、旧包导出、增量测量和验证边界 |
-| [开发与发布](development.md) | C++17、nanobind、CI、Python 源码包和 wheel |
+| [开发与发布](development.md) | C++17、nanobind、Emscripten、CI、Python 和 npm 发行物 |
 
 [v4 设计讨论稿](design/v4.md)和[目录服务讨论稿](design/serve.md)保留评审过程。实际布局和接口以规范与使用指南为准。
 

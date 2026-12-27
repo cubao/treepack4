@@ -1,0 +1,47 @@
+{
+  "name": "@cubao/treepack4",
+  "version": "0.1.0",
+  "description": "Random access to TreePack v1-v4 archives and v4 export with the C++17 WebAssembly core",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./treepack4.wasm": "./dist/treepack4.wasm",
+    "./treepack4.mjs": "./dist/treepack4.mjs"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node assemble.mjs"
+  },
+  "dependencies": {
+    "@msgpack/msgpack": "^3.1.3",
+    "@noble/ciphers": "^2.2.0",
+    "@noble/hashes": "^2.2.0",
+    "hash-wasm": "^4.12.0"
+  },
+  "keywords": [
+    "treepack",
+    "wasm",
+    "archive",
+    "zstd",
+    "range"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cubao/treepack4.git",
+    "directory": "npm"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  }
+}

@@ -1,6 +1,6 @@
 # treepack4
 
-把目录树存成一个支持随机读取的文件。远程客户端可以先取目录，再按路径加载所需文件。**读取 TreePack v1、v2、v3 和 v4，只写出 v4。** 核心使用 C++17，通过 nanobind 提供 Python 包和命令行工具。
+把目录树存成一个支持随机读取的文件。远程客户端可以先取目录，再按路径加载所需文件。**读取 TreePack v1、v2、v3 和 v4，只写出 v4。** 同一份 C++17 核心通过 nanobind 提供 Python 包和命令行工具，也编译为 WebAssembly 供浏览器和 Node.js 调用。
 
 v4 的元数据在文件尾部。正式归档不可变，可以对整个文件按内容寻址。需要持续调试时使用独立的本地工作文件，每次编辑只在末尾追加。完成后用 `squash` 导出当前树，清除历史提交和已删除内容。
 
@@ -50,10 +50,26 @@ with Reader("release.treepack") as r:
 
 默认只监听回环地址。URL 包含访问凭据，目录中的隐藏文件也会被提供。live 会话发现变化时抛出 `SourceChanged`，需要重新打开。严格的时间点快照仍需文件系统支持。
 
+### 在浏览器里查看
+
+[`@cubao/treepack4`](npm/README.md) 提供读写 API。[独立的 `@cubao/treepack4-viewer`](viewer/README.md) 依赖它，可以作为 Web Component 或用函数挂到一个容器。查看器支持本地拖放、HTTP Range、逐层 live、加密解锁、文档和源码预览、两包对比与评审批注。
+
+```js
+import { mountViewer } from "@cubao/treepack4-viewer";
+
+const viewer = mountViewer(document.getElementById("viewer"), {
+  source: "./report.treepack",
+  path: "README.md",
+});
+await viewer.ready;
+```
+
+为容器设置高度，例如 `80vh`。从源码试用可运行 `make viewer-dev`。首次构建准备、可选的 Geobuf 解码器和本地 npm 安装见[浏览器使用指南](docs/web.md)。
+
 ## 文档和验证
 
 - [使用指南](docs/usage.md)介绍 Python API、CLI、加密、冲突检查、引用解析和异常恢复。
 - [v4 文件规范](docs/spec/v4.md)、[两次提交的字节样例](docs/spec/vector.md)和[目录服务协议](docs/spec/serve.md)给出其他语言实现所需的布局和请求约定。
 - [验证记录](docs/verification.md)列出外部数据覆盖、旧版黑盒对照、浏览器验证和 93,041 个文件的增量开销。
-- [构建、测试与发布](docs/development.md)说明本地测试、CI、源码包、wheel 和 PyPI 发布流程。
+- [构建、测试与发布](docs/development.md)说明本地测试、CI、源码包、wheel、PyPI 与 npm 发布流程。
 - [文档索引](docs/README.md)区分兼容性行为、评审设计和调研资料。项目遵循[独立实现约定](AGENTS.md)，构建和常规测试不依赖相邻仓库或私有数据。

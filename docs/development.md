@@ -59,7 +59,7 @@ python scripts/browser_smoke.py
 
 ```sh
 python -m build
-python -m twine check --strict dist/*
+python -m twine check --strict dist/*.tar.gz dist/*.whl
 ```
 
 默认先生成源码包，再解开源码包构建当前解释器的 wheel。请在新虚拟环境中安装对应平台和 CPython 版本的 wheel，执行 `python -m pip check`、`python -m pytest -q` 和 `treepack4 --help`。离线使用说明随 wheel 安装在 `treepack4/docs/usage.md`。源码包包含 C++ 源文件、合成向量和测试，不包含外部数据集或调研源码。
@@ -73,3 +73,43 @@ python -m twine check --strict dist/*
 3. 从这个标签手动运行 Wheels，选择 `publish=true`。流程核对标签与包版本，等待源码包和 wheel 都通过，发布任务才向 PyPI 申请临时身份。只有该任务声明 `id-token: write`。普通分支、拉取请求和未选择发布的构建不会上传。
 
 本地构建不触发发布。源码包和 wheel 留在忽略目录 `dist/`，无需将二进制文件加入 Git。
+
+## WebAssembly 和两个 npm 包
+
+根目录的 npm workspace 仅用于开发，不发布。[`npm/`](../npm/README.md) 构建 `@cubao/treepack4`，[`viewer/`](../viewer/README.md) 构建 `@cubao/treepack4-viewer`。查看器通过公开的包名依赖核心，发布清单中没有相邻目录路径。使用方法和本地 Geobuf 联调见[浏览器指南](web.md)。
+
+工具链需要可执行的 `emcmake`、`cmake`、`ninja`、`uv`、Node.js 22.13 以上和 npm。CI 使用 Emscripten 6.0.13、Node.js 24 以及 Python 3.12。首次构建需要下载已锁定的 npm 依赖、nlohmann/json 头文件和带 SHA-256 校验的 zstd 1.5.7 源码。若已有同版本 zstd 源码，可设置 `WASM_FLAGS=-DFETCHCONTENT_SOURCE_DIR_ZSTD=/absolute/path/to/zstd`。
+
+| 命令 | 结果 |
+| --- | --- |
+| `make wasm` | 用 [Emscripten 配置](../wasm/CMakeLists.txt) 构建 `build/wasm/treepack4.{mjs,wasm}`，复用 C++ 的版本识别、索引、编辑、整理和元数据编码 |
+| `make npm` | 从锁文件安装依赖，依次生成两个包的 ESM、类型声明和运行时资源 |
+| `make npm-lint`、`npm run format` | 前者检查 JS、TypeScript、样式和 Web 配置，后者执行格式化 |
+| `make npm-test` | 构建两个 npm 包和 Python 扩展，运行 Node 测试以及 Python 和 WASM 双向读写 |
+| `make viewer-dev`、`make viewer` | 启动 Vite 本地服务器，或生成使用相对资源路径的 `build/demo/` |
+| `make viewer-test` | Chromium 访问生产构建，连接本地 Range、live 服务。装有可选依赖时验证地图与 GeoJSON，否则验证降级提示 |
+| `make npm-pack` | 在 `dist/npm/` 生成两份 tarball，安装到工作区之外，再验证 Node、类型声明和 Vite 打包 |
+| `make npm-dry-run` | 打包并对两个文件分别运行 `npm publish --dry-run`，不上传 |
+
+在已有 `.venv` 里安装 Playwright，然后可一次执行与 CI 相同的检查。已安装 Chromium 时可指定 `PLAYWRIGHT_CHROMIUM`，省去下载浏览器。
+
+```sh
+make build
+uv pip install --python .venv/bin/python playwright
+.venv/bin/python -m playwright install chromium
+make npm-lint npm-test viewer-test npm-dry-run
+```
+
+WASM 入口使用两条加载路径。异步读取器按需向 C++ 索引提供已验证的页。批量枚举时同时取得同一层缺失的页引用。工作文件的原始字节已在内存中，可在同步编辑时通过回调直接取得涉及的页。校验和整理使用按物理偏移排列的文件块，合并连续区间，默认保持文件编码。Zstandard 在 WASM 内运行。加密部分使用浏览器 Web Crypto、`hash-wasm` 和 `@noble/ciphers`。
+
+独立实现以[查看器行为清单](compat/viewer-features.md)和合成测试为依据。工程接入参考了以下两个固定版本。
+
+- notshapely [ecee9db8](https://github.com/cubao/notshapely/tree/ecee9db8dd49bab64f5f65b7f345147eae237065) 的 `Makefile`、`CMakeLists.txt`、`.github/workflows/npm.yml`、`npm/package.json` 和 `npm/index.{mjs,d.ts}`，用于确认 WASM 资源打包、类型声明及 Geobuf 接口。
+- modern-monaco [cf496f39](https://github.com/esm-dev/modern-monaco/tree/cf496f39e70615d2b4ad23fe1bebee4bb6fa6d87) 的 `README.md`、`package.json` 和 `src/core.ts`，用于确认按需加载的编辑器、样式和 worker 入口。
+
+### 发布到 npm
+
+两个包各自有独立清单。当前联合发布工作流用同一版本标签，先发布核心，再发布依赖它的查看器。发布前核对包名、版本、查看器依赖范围、公开发布授权及 npm 组织权限。不要把私有样本、环境凭据或本地依赖 tarball 放进 npm 包。
+
+- 本地使用 `npm login --registry=https://registry.npmjs.org/` 和 `npm whoami --registry=https://registry.npmjs.org/` 确认登录及权限。运行 `make npm-publish` 会测试、打包、预演并实际上传。默认指定公开 registry，不依赖机器上的镜像设置。
+- [WebAssembly and viewer](../.github/workflows/npm.yml) 在推送、合并请求和手动触发时构建并测试。普通构建仅留存两份 npm tarball 和静态查看页。要从 GitHub 发布，先为两个包配置 [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/)，指定 `npm.yml` 和 `npm` 环境。从匹配两个版本号的标签手动运行并选择 `publish`。只有发布任务具备 `id-token: write`，它直接上传通过验证的产物。

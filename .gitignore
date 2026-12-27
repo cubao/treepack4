@@ -14,3 +14,7 @@ dist/
 wheelhouse/
 *.treepack
 *.tp4
+node_modules/
+*.tsbuildinfo
+*.tgz
+.vite/

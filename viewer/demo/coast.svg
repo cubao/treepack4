@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 345" width="1000" height="345" role="img" aria-label="Illustrated coastal route connecting four sampling stations">
+ <defs>
+  <linearGradient id="water" x1="0" x2=".9" y1="1" y2=".25">
+   <stop stop-color="#629f9f"/><stop offset=".55" stop-color="#9ac9c0"/><stop offset="1" stop-color="#bcd9c5"/>
+  </linearGradient>
+  <linearGradient id="land" x2=".25" y2="1">
+   <stop stop-color="#dee4c8"/><stop offset="1" stop-color="#f1e8cd"/>
+  </linearGradient>
+  <pattern id="grid" width="125" height="86.25" patternUnits="userSpaceOnUse">
+   <path d="M0 86.25V0H125" fill="none" stroke="#335d5b" stroke-width="1.1" opacity=".23"/>
+  </pattern>
+  <pattern id="trees" width="42" height="34" patternUnits="userSpaceOnUse">
+   <path d="M8 12l3-6 3 6m15 18 3-6 3 6" stroke="#77a180" stroke-width="1.25" fill="none" opacity=".52"/>
+  </pattern>
+  <path id="shore" d="M232 -12L223 4 232 11 268 12 277 22 299 29 288 40 313 43 325 32 351 34 351 45 332 60 336 70 326 80 339 84 330 98 359 105 381 94 389 102 404 95 430 105 449 92 482 90 486 80 503 87 522 70 541 76 531 90 552 103 577 101 595 123 583 138 551 144 540 158 563 171 560 181 584 181 593 193 621 184 647 188 652 199 680 205 673 222 704 227 717 212 735 222 751 214 757 194 779 196 791 172 810 185 819 209 841 224 829 237 855 234 877 256 892 244 915 248 928 273 921 287 926 307 963 310 975 329 1008 340"/>
+  <path id="ridge" d="M300 -30 C368 11 423 -12 387 38 S423 79 478 55 Q566 2 620 74 T745 115 C838 79 914 196 1030 203"/>
+  <path id="open" d="M-50 24C150 99 148 191 325 186S514 235 594 264 739 276 840 395"/>
+  <g id="station">
+   <circle r="16" fill="#fff" fill-opacity=".34"/>
+   <circle r="10" fill="#155b52" stroke="#fff9e9" stroke-width="3"/>
+   <circle r="3.7" fill="#ffcc76"/>
+  </g>
+  <filter id="paper" x="0" y="0" width="100%" height="100%">
+   <feTurbulence type="fractalNoise" baseFrequency=".69" numOctaves="3" stitchTiles="stitch"/>
+   <feColorMatrix type="saturate" values="0"/>
+  </filter>
+ </defs>
+ <rect width="1000" height="345" fill="url(#water)"/>
+ <g fill="none" stroke="#e2f4dd" opacity=".52" stroke-width="1.2">
+  <use href="#open"/><use href="#open" y="12" x="-12"/><use href="#open" y="23" x="-20"/><use href="#open" y="43" x="-56"/><use href="#open" y="72" x="-92"/><use href="#open" y="91" x="-115"/><use href="#open" y="111" x="-140"/><use href="#open" y="130" x="-162"/><use href="#open" y="149" x="-184"/><use href="#open" y="164" x="-205"/><use href="#open" y="181" x="-224"/>
+ </g>
+ <g fill="none" stroke-linejoin="round">
+  <use href="#shore" stroke="#c1dfcc" stroke-width="131"/>
+  <use href="#shore" stroke="#d3e9d1" stroke-width="70"/>
+  <use href="#shore" stroke="#fff0cf" stroke-width="15"/>
+  <use href="#shore" stroke="#78937b" stroke-width="2"/>
+ </g>
+ <use href="#shore" fill="url(#land)"/>
+ <path d="M232-12H1010V342Z" fill="url(#land)"/>
+ <path d="M313-9Q399 2 371 45T450 70Q536 21 603 68T724 161Q752 173 774 139T854 176Q907 230 950 210L1001 236V-10Z" fill="#b2cbaa"/>
+ <path d="M475-9Q584 34 646 21T738 75Q777 116 824 101T922 129Q975 157 1001 141V-10Z" fill="#94b799"/>
+ <path d="M445-9Q536 36 601 21T695 70Q744 116 847 101T956 166L1001 196V-10Z" fill="url(#trees)"/>
+ <g fill="none" stroke="#6e9274" stroke-opacity=".62">
+  <use href="#ridge" y="14"/><use href="#ridge" y="6"/><use href="#ridge" y="-3"/><use href="#ridge" y="-14"/><use href="#ridge" y="-24"/><use href="#ridge" y="-37"/><use href="#ridge" y="-52"/><use href="#ridge" y="-61"/><use href="#ridge" y="-72"/><use href="#ridge" y="-84"/><use href="#ridge" y="-95"/><use href="#ridge" y="-116"/><use href="#ridge" y="-128"/><use href="#ridge" y="-137"/><use href="#ridge" y="-145"/>
+ </g>
+ <path d="M991-5C938 20 949 72 908 95S884 159 847 169 861 212 829 237" fill="none" stroke="#75adb0" stroke-width="4"/>
+ <g fill="#dfdfb9" stroke="#ffedcd" stroke-width="4">
+  <path d="M78-3 68 11 91 29 118 26 120 16 150 13 174-3Z"/><path d="M153 29 166 24 178 27 169 33Z"/>
+  <path d="M460 152 475 144 483 148 476 161 466 159Z"/><path d="M508 171 519 165 523 172 515 177Z"/>
+  <path d="M24 232 39 220 63 231 67 245 47 250 19 240Z"/>
+  <path d="M733 331 754 355H684L687 339 703 327 725 333Z"/>
+ </g>
+ <rect width="1000" height="345" fill="url(#grid)"/>
+ <rect width="1000" height="345" filter="url(#paper)" opacity=".13" style="mix-blend-mode:multiply"/>
+ <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M193 70C270 126 337 148 413 140S565 248 655 246 741 261 843 286" stroke="#eff5df" stroke-width="7"/>
+  <path d="M193 70C270 126 337 148 413 140S565 248 655 246 741 261 843 286" stroke="#146b5e" stroke-width="3.4" stroke-dasharray="7 7"/>
+ </g>
+ <use href="#station" x="193" y="70"/><use href="#station" x="413" y="140"/><use href="#station" x="655" y="246"/><use href="#station" x="843" y="286"/>
+ <g font-family="system-ui,sans-serif" font-weight="620" font-size="17" fill="#183f3d" stroke="#edf2dc" stroke-opacity=".8" stroke-width="4" paint-order="stroke">
+  <text x="102" y="105">Cedar Point</text><text x="356" y="176">Quiet Bay</text>
+  <text x="579" y="282">South Jetty</text><text x="806" y="319">Alder Creek</text>
+ </g>
+ <g font-family="Georgia,serif" fill="#1e5c5d" font-size="17" font-style="italic" letter-spacing="4" opacity=".89">
+  <text x="106" y="202" transform="rotate(13 106 202)">North Channel</text>
+  <text x="575" y="41" transform="rotate(13 575 41)" fill="#3a6251">Alder Ridge</text>
+ </g>
+ <g font-family="system-ui,sans-serif" font-weight="650" fill="#234543">
+  <text x="947" y="40" font-size="14" text-anchor="middle">N</text>
+  <path d="M947 47L936 86 947 78 958 86Z"/><path d="M947 51V77L956 83Z" fill="#f3f0d9"/>
+  <path d="M48 299v7h120v-7M108 299v7" fill="none" stroke="#214e4a" stroke-width="2"/>
+  <text x="46" y="291" font-size="13">0</text><text x="150" y="291" font-size="13">2 km</text>
+ </g>
+</svg>

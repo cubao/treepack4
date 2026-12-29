@@ -195,7 +195,7 @@ export function search(
       return;
     }
     if (!all) return;
-    results = fuzzy(all, query).map((path) => {
+    results = fuzzy(all, query).paths.map((path) => {
       const b = button(path, null, () => pick(path), "match", "");
       b.append(
         fileIcon(basename(path)),

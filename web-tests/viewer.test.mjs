@@ -42,8 +42,8 @@ test("initial selection, nested fuzzy paths, URL fragment and relative links", (
   ])
     assert.equal(linkTarget("guide.md", url), undefined);
   const names = Array.from({ length: 200 }, (_, i) => "nested/file-" + i + ".txt");
-  assert.equal(fuzzy(names, "txt").length, 50);
-  assert.equal(fuzzy(names, "file-192")[0], "nested/file-192.txt");
+  assert.equal(fuzzy(names, "txt").paths.length, 50);
+  assert.equal(fuzzy(names, "file-192").paths[0], "nested/file-192.txt");
   const state = hashState(
     "#treepack=a%2Bb%3Fx%3D1%26y%3D2&path=src%2F%2B%20a&highlight=1,2,3,4&preview=false&toc=1&review=0",
   );
@@ -190,4 +190,19 @@ test("credential provider consulted for exact source and role, injected Range di
     ),
     (e) => e.message.includes("access") && !e.message.includes("private"),
   );
+});
+
+test("path search counts all hits, keeps a bounded stable ranking and handles Unicode", () => {
+  const paths = Array.from(
+    { length: 1000 },
+    (_, i) => "folder/file-" + String(i).padStart(4, "0") + ".txt",
+  );
+  const descending = paths.slice().reverse();
+  assert.deepEqual(fuzzy(descending, "TXT"), { paths: paths.slice(0, 50), count: 1000 });
+  assert.deepEqual(fuzzy(descending, " "), { paths: descending.slice(0, 50), count: 1000 });
+  assert.deepEqual(fuzzy(descending, "xyz"), { paths: [], count: 0 });
+  const ties = ["文/A.txt", "文/a.txt", "文/a.TXT"];
+  assert.deepEqual(fuzzy(ties, "文a").paths, ties);
+  assert.deepEqual(fuzzy(["X/📁.txt", "🚲.txt", "📁.txt"], "📁t").paths, ["📁.txt", "X/📁.txt"]);
+  assert.equal(fuzzy([...paths, "txt"], "txt").paths[0], "txt");
 });

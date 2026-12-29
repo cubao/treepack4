@@ -8,7 +8,7 @@ import json
 import os
 import sys
 import warnings
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 
 from ._codec import PasscodeError
 from .folder import pack
@@ -337,10 +337,19 @@ def _run(args):
 
 
 def main(argv=None):
-    parser = _parser()
-    args = parser.parse_args(argv)
     try:
-        _run(args)
+        try:
+            _run(_parser().parse_args(argv))
+        finally:
+            # Small outputs (including argparse help) may still be buffered.
+            sys.stdout.flush()
+    except BrokenPipeError:
+        # A downstream command such as head is done. Do not retry the write
+        # at interpreter shutdown or close a caller's redirected stream.
+        if argv is None:
+            with suppress(BrokenPipeError):
+                sys.stdout.close()
+        return 1
     except KeyboardInterrupt:
         return 130
     except PasscodeError as exc:

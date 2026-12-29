@@ -58,6 +58,29 @@ def test_redirected_output_with_ascii_encoding(cli, tmp_path, monkeypatch):
     assert cli("verify", "tree").strip() == b"Verified 2 local files"
 
 
+def test_closed_output_pipe_does_not_retry_at_shutdown(tmp_path):
+    with tp.create(tmp_path / "tree") as w:
+        w.put("tiny", b"data")
+        w.put("large", b"A" * (1 << 20))
+    for args in (
+        ("--help",),
+        ("cat", "tree", "tiny"),
+        ("cat", "tree", "large"),
+        ("ls", "tree", "--json"),
+    ):
+        read, write = os.pipe()
+        os.close(read)
+        with os.fdopen(write, "wb") as sink:
+            result = subprocess.run(
+                [sys.executable, "-m", "treepack4", *args],
+                cwd=tmp_path,
+                stdout=sink,
+                stderr=subprocess.PIPE,
+                timeout=30,
+            )
+        assert result.returncode == 1 and result.stderr == b""
+
+
 def test_empty_missing_and_wrong_kind(cli, tmp_path):
     with tp.create(tmp_path / "tree") as w:
         w.mkdir("empty")

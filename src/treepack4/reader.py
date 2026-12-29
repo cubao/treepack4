@@ -149,27 +149,14 @@ class Tree:
     def resolve_tree(self, *, resolve_refs=False):
         """Expand every directory. Files stay as descriptors, external bytes stay external."""
 
-        def expand(reader, seen):
-            tree = {}
-            for path, tag in reader.walk():
-                dest = tree
-                *parents, name = path.split("/")
-                for parent in parents:
-                    dest = dest[parent]
-                if tag in ("dir", "dir_index_ref"):
-                    dest[name] = {}
-                else:
-                    entry = reader.stat(path)
-                    if resolve_refs and tag == "treepack_ref":
-                        child = reader._mount(entry, seen)
-                        if child is None:
-                            raise ResolutionError(f"unresolved mount at {path!r}")
-                        dest[name] = expand(child, seen | {(entry["backend"], entry["ref"])})
-                    else:
-                        dest[name] = entry
-            return tree
-
-        return expand(self, set())
+        tree = {}
+        for path, tag in self.walk():
+            dest = tree
+            *parents, name = path.split("/")
+            for parent in parents:
+                dest = dest[parent]
+            dest[name] = {} if tag in ("dir", "dir_index_ref") else self.stat(path)
+        return tree
 
 
 class Reader(Tree):
@@ -349,8 +336,16 @@ class Reader(Tree):
             return index.files()
 
     def resolve_tree(self, *, resolve_refs=False):
+        def expand(reader, seen):
+            with reader._scan() as index:
+                tree, mounts = index.tree_and_mounts()
+            for path, parent, name in mounts:
+                child, branch = reader._require_mount(path, parent[name], seen)
+                parent[name] = expand(child, branch)
+            return tree
+
         if resolve_refs:
-            return super().resolve_tree(resolve_refs=True)
+            return expand(self, set())
         with self._scan() as index:
             return index.resolve_tree()
 
@@ -492,23 +487,32 @@ class Reader(Tree):
             self._children[key] = self.ref_resolver(entry["ref"], entry["backend"])
         return self._children[key]
 
+    def _require_mount(self, path, entry, seen):
+        child = self._mount(entry, seen)
+        if child is None:
+            raise ResolutionError(f"unresolved mount at {path!r}")
+        return child, seen | {(entry["backend"], entry["ref"])}
+
     def files_with_refs(self):
         """Recursively enumerate mounted files. Require explicit resolvers."""
 
-        def expand(reader, prefix, seen):
-            for path, tag in reader.walk():
-                if tag in ("file_blob", "symlink", "external_ref"):
-                    yield prefix + path
-                elif tag == "treepack_ref":
-                    entry = reader.stat(path)
-                    child = reader._mount(entry, seen)
-                    if child is None:
-                        raise ResolutionError(f"unresolved mount at {path!r}")
-                    yield from expand(
-                        child, prefix + path + "/", seen | {(entry["backend"], entry["ref"])}
-                    )
+        def expand(reader, seen):
+            with reader._scan() as index:
+                names, mounts = index.files_and_mounts()
+            if not mounts:
+                return names
+            result = []
+            start = 0
+            for stop, path, entry in mounts:
+                result.extend(names[start:stop])
+                child, branch = reader._require_mount(path, entry, seen)
+                prefix = path + "/"
+                result.extend(prefix + name for name in expand(child, branch))
+                start = stop
+            result.extend(names[start:])
+            return result
 
-        return list(expand(self, "", set()))
+        return expand(self, set())
 
     def read_file_with_refs(self, path, *, follow_symlink=False):
         reader, seen = self, set()

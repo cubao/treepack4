@@ -204,16 +204,20 @@ size_t scan(const Index& index, Size limit, nb::callable verify) {
     return count;
 }
 
-nb::list files(const Index& index) {
+// Record each mount's insertion point in the result. Python can then invoke
+// the caller's resolvers outside the native traversal, in directory order.
+nb::list files(const Index& index, nb::list* mounts = nullptr) {
     nb::list results;
     index.visit("", true, [&](const Entry& e) {
         if (e.node.listed_file())
             results.append(nb::cast(e.path));
+        else if (mounts && e.node.kind == Kind::Mount)
+            mounts->append(nb::make_tuple(nb::len(results), e.path, python(e.node.extra)));
     });
     return results;
 }
 
-nb::dict resolve_tree(const Index& index) {
+nb::dict resolve_tree(const Index& index, nb::list* mounts = nullptr) {
     Fields fields;
     std::vector<nb::dict> dirs(1);
     index.visit("", true, [&](const Entry& e) {
@@ -223,8 +227,11 @@ nb::dict resolve_tree(const Index& index) {
             nb::dict child;
             dirs.back()[key] = child;
             dirs.push_back(std::move(child));
-        } else
+        } else {
             dirs.back()[key] = describe(e.node, fields);
+            if (mounts && e.node.kind == Kind::Mount)
+                mounts->append(nb::make_tuple(e.path, dirs.back(), key));
+        }
     });
     return dirs.front();
 }
@@ -316,9 +323,19 @@ NB_MODULE(_core, m) {
              })
         .def("prefetch", &prefetch)
         .def("repack", &repack)
-        .def("files", &files)
+        .def("files", [](const Index& index) { return files(index); })
+        .def("files_and_mounts",
+             [](const Index& index) {
+                 nb::list mounts;
+                 return nb::make_tuple(files(index, &mounts), mounts);
+             })
         .def("scan", &scan)
-        .def("resolve_tree", &resolve_tree)
+        .def("resolve_tree", [](const Index& index) { return resolve_tree(index); })
+        .def("tree_and_mounts",
+             [](const Index& index) {
+                 nb::list mounts;
+                 return nb::make_tuple(resolve_tree(index, &mounts), mounts);
+             })
         .def("put_blob", &put_blob, nb::arg(), nb::arg(), nb::arg(), nb::arg(), nb::arg(),
              nb::arg(), nb::arg().none())
         .def("list", &list_entries)

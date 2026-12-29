@@ -346,6 +346,57 @@ def test_nested_mount_lookup_stops_at_first_mount(tmp_path):
         assert calls == [("bundle", "a"), ("bundle", "b")]
 
 
+def test_expanded_views_keep_mount_order_and_independent_descriptors(tmp_path):
+    with tp.create(tmp_path / "child") as w:
+        w.value("inline", "t")
+        w.put("type/name", b"payload", attributes={"tags": ["one"]})
+        w.symlink("z", "type/name")
+    with tp.create(tmp_path / "top", page_size=512) as w:
+        w.mount("a/type", "child", "local")
+        w.mount("b", "child", "local")
+        w.put("c", b"own")
+        w.value("d", "inline")
+        w.external("e", "ext", "remote", 0)
+        w.mount("f", "child", "local")
+    calls = []
+
+    def resolve(ref, backend):
+        calls.append((ref, backend))
+        # Call back into the parent after its native traversal has completed.
+        reader.clear_cache()
+        return child
+
+    with (
+        tp.Reader(tmp_path / "child") as child,
+        tp.Reader(tmp_path / "top", ref_resolver=resolve) as reader,
+    ):
+        assert child.files_with_refs() == child.files
+        assert child.resolve_tree(resolve_refs=True) == child.resolve_tree()
+        assert reader.files == ["c", "e"] and calls == []
+        assert reader.files_with_refs() == [
+            "a/type/type/name",
+            "a/type/z",
+            "b/type/name",
+            "b/z",
+            "c",
+            "e",
+            "f/type/name",
+            "f/z",
+        ]
+        expanded = reader.resolve_tree(resolve_refs=True)
+        assert calls == [("child", "local")]
+        assert expanded["a"]["type"] == expanded["b"] == expanded["f"] == child.resolve_tree()
+        expanded["b"]["type"]["name"]["tags"].clear()
+        assert expanded["f"]["type"]["name"]["tags"] == ["one"]
+        assert expanded["e"] == reader.stat("e")
+        assert reader.resolve_tree()["b"]["type"] == "treepack_ref"
+    with tp.Reader(tmp_path / "top") as reader:
+        with pytest.raises(tp.ResolutionError, match="a/type"):
+            reader.resolve_tree(resolve_refs=True)
+        with pytest.raises(tp.ResolutionError, match="a/type"):
+            reader.files_with_refs()
+
+
 def test_coalesced_live_ranges_and_shared_blocks(tmp_path):
     from treepack4._source import CallbackSource
 

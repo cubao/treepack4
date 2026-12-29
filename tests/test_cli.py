@@ -2,15 +2,17 @@ import json
 import os
 import subprocess
 import sys
+from importlib.metadata import version
 
 import pytest
 
 import treepack4 as tp
+from treepack4 import cli as commands
 
 
 @pytest.fixture
 def cli(tmp_path):
-    def invoke(*args, success=True, passcode=None):
+    def invoke(*args, passcode=None, exit_code=0):
         env = os.environ.copy()
         env.pop("TREEPACK4_PASSCODE", None)
         if passcode is not None:
@@ -23,13 +25,64 @@ def cli(tmp_path):
             stdin=subprocess.DEVNULL,
             timeout=30,
         )
-        assert result.returncode == (0 if success else 1), result.stderr
+        assert result.returncode == exit_code, result.stderr
+        if exit_code:
+            assert not result.stdout
         assert b"Traceback" not in result.stderr
         if passcode:
             assert passcode.encode() not in result.stdout + result.stderr
-        return result.stdout if success else result.stderr
+        return result.stderr if exit_code else result.stdout
 
     return invoke
+
+
+def test_help_and_version(cli):
+    assert cli("--version").decode().strip() == f"treepack4 {version('treepack4')}"
+    assert b"treepack4 pack" in cli("--help")
+    assert b"Applied in order" in cli("patch", "--help")
+
+
+def test_empty_missing_and_wrong_kind(cli, tmp_path):
+    with tp.create(tmp_path / "tree") as w:
+        w.mkdir("empty")
+        w.put("zero", b"")
+        w.external("offsite", "r", "test", 2)
+    assert cli("ls", "tree", "empty") == b""
+    assert cli("cat", "tree", "zero") == b""
+    for command in ("ls", "cat"):
+        msg = cli(command, "tree", "nope", exit_code=1)
+        assert b"not found" in msg and b"nope" in msg
+    assert b"not a directory" in cli("ls", "tree", "zero", exit_code=1)
+    assert b"treepack4 ls" in cli("cat", "tree", "empty", exit_code=1)
+    assert b"resolver" in cli("cat", "tree", "offsite", exit_code=1)
+
+
+def test_invalid_patch_reports_position_without_publishing(cli, tmp_path):
+    path = tmp_path / "work"
+    with tp.create(path, work=True) as w:
+        w.put("a", b"a")
+    before = path.read_bytes()
+    err = cli("patch", "work", "--mkdir", "new", "--remove", "missing", exit_code=1)
+    assert b"operation 2" in err and b"--remove" in err and b"missing" in err
+    for value in ("[]", "null", "{"):
+        msg = cli("patch", "work", "--meta", value, exit_code=2)
+        assert b"--meta" in msg and b"JSON" in msg
+        assert b"JSON" in cli("pack", ".", "out", "--meta", value, exit_code=2)
+    assert path.read_bytes() == before and not (tmp_path / "out").exists()
+
+
+def test_passcode_options_without_a_terminal(monkeypatch, capsys):
+    def prompt(*args):
+        raise EOFError
+
+    monkeypatch.setattr(commands.getpass, "getpass", prompt)
+    monkeypatch.delenv("TREEPACK4_PASSCODE", raising=False)
+    assert commands.main(["pack", ".", "out", "--ask-passcode"]) == 1
+    assert "--encrypt" in capsys.readouterr().err
+    assert commands.main(["ls", "url", "--live", "--ask-passcode"]) == 1
+    assert "--live" in capsys.readouterr().err
+    assert commands.main(["pack", ".", "out", "--encrypt"]) == 1
+    assert "TREEPACK4_PASSCODE" in capsys.readouterr().err
 
 
 def test_patch_order_and_commit_guard(tmp_path, cli):
@@ -38,7 +91,7 @@ def test_patch_order_and_commit_guard(tmp_path, cli):
     (root / "first").write_bytes(b"\xffhello\x00")
     initial = cli("pack", "project", "one", "--store").strip().decode()
     assert initial == json.loads(cli("info", "one"))["commit"]
-    assert b"immutable" in cli("patch", "one", "--remove", "first", success=False)
+    assert b"immutable" in cli("patch", "one", "--remove", "first", exit_code=1)
     start = cli("checkout", "one", "draft").strip().decode()
     end = (
         cli(
@@ -63,10 +116,10 @@ def test_patch_order_and_commit_guard(tmp_path, cli):
         .decode()
     )
     assert end != start
-    assert b"stale" in cli("patch", "draft", "--base", start, "--remove", "c", success=False)
+    assert b"stale" in cli("patch", "draft", "--base", start, "--remove", "c", exit_code=1)
     assert cli("ls", "draft", "c").strip() == b"file_blob\tb"
     assert cli("cat", "draft", "c/b") == b"\xffhello\x00"
-    assert cli("cat", "draft", "first", success=False)
+    assert cli("cat", "draft", "first", exit_code=1)
     frozen = cli("squash", "draft", "two").strip().decode()
     meta = json.loads(cli("info", "two"))
     assert meta["meta"] == {"v": 2} and meta["commit"] == frozen and not meta["work"]
@@ -84,8 +137,8 @@ def test_encrypted_cli(tmp_path, cli):
     (root / "file").write_bytes(b"data")
     code = "test-only-passcode"
     cli("pack", "src", "p", "--encrypt", "--work", passcode=code)
-    assert b"passcode" in cli("info", "p", success=False)
-    assert b"passcode" in cli("info", "p", success=False, passcode="incorrect-secret")
+    assert b"passcode" in cli("info", "p", exit_code=1)
+    assert b"passcode" in cli("info", "p", exit_code=1, passcode="incorrect-secret")
     assert json.loads(cli("info", "p", passcode=code))["kdf"] == "argon2id"
     cli("patch", "p", "--move", "file", "new", passcode=code)
     cli("squash", "p", "f", passcode=code)

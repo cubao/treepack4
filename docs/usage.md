@@ -111,6 +111,8 @@ with Reader("sealed.treepack", passcode=secret) as r:
 
 ### 命令行
 
+`treepack4 --version` 显示安装的包版本，`treepack4 info` 显示归档的格式版本。运行 `treepack4 patch --help` 可查看每个操作的参数和执行顺序。
+
 ```sh
 treepack4 pack ./project original.treepack
 treepack4 checkout original.treepack draft.tp4
@@ -123,6 +125,8 @@ treepack4 verify release.treepack
 ```
 
 `pack --work` 直接创建工作文件。`pack --encrypt` 加密写出，未设 `TREEPACK4_PASSCODE` 时提示输入。其他命令可添加 `--ask-passcode` 或从该环境变量读取。口令不作为命令行参数传入。`patch --base HASH` 要求给定的基准提交，`--recursive` 允许移除非空目录。`squash --level N` 强制重压。`info` 和 `recover` 输出 JSON，`cat` 原样写二进制标准输出。
+
+脚本可通过退出码区分结果。成功为 0，读取或写入失败为 1，参数解析错误为 2。对空目录执行 `ls` 和对空文件执行 `cat` 都会成功且无输出。路径不存在、对文件执行 `ls` 或对目录执行 `cat` 时，命令返回 1，把原因写入标准错误。Python 的 `Reader.list_dir()` 仍对缺失路径返回空列表。
 
 ### 异常恢复
 

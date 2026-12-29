@@ -7,13 +7,38 @@ import getpass
 import json
 import os
 import sys
+import warnings
 from contextlib import nullcontext
 
+from ._codec import PasscodeError
 from .folder import pack
 from .live import LiveReader
 from .reader import Reader
 from .server import serve
 from .writer import checkout, edit, recover, squash
+
+_COMMAND_ERRORS = (OSError, ValueError, TypeError, IndexError, OverflowError)
+_DIRECTORIES = ("dir", "dir_index_ref")
+
+
+class _Version(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        from importlib.metadata import version
+
+        print(f"{parser.prog} {version('treepack4')}")
+        parser.exit()
+
+
+def _metadata(value):
+    try:
+        result = json.loads(value)
+    except json.JSONDecodeError as exc:
+        raise argparse.ArgumentTypeError(
+            f"invalid JSON at line {exc.lineno}, column {exc.colno}"
+        ) from exc
+    if not isinstance(result, dict):
+        raise argparse.ArgumentTypeError("expected a JSON object")
+    return result
 
 
 class _Operation(argparse.Action):
@@ -26,8 +51,20 @@ class _Operation(argparse.Action):
 
 
 def _parser():
-    p = argparse.ArgumentParser(prog="treepack4", description="Read TreePack v1–v4. Write only v4.")
-    commands = p.add_subparsers(dest="command", required=True)
+    p = argparse.ArgumentParser(
+        prog="treepack4",
+        description="Read TreePack v1–v4. Write only v4.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Examples
+  treepack4 pack ./project project.treepack
+  treepack4 ls project.treepack
+  treepack4 cat project.treepack README.md
+  treepack4 verify project.treepack
+
+Run treepack4 COMMAND --help for command options.""",
+    )
+    p.add_argument("--version", action=_Version, nargs=0, help="show the installed package version")
+    commands = p.add_subparsers(dest="command", title="commands", metavar="COMMAND", required=True)
 
     def command(name, description):
         sub = commands.add_parser(name, help=description, description=description)
@@ -40,62 +77,176 @@ def _parser():
         return sub
 
     build = command("pack", "Create an immutable archive or a temporary working file.")
-    build.add_argument("directory")
-    build.add_argument("output")
+    build.add_argument("directory", help="directory to pack, including hidden files")
+    build.add_argument("output", help="new archive path, must not exist")
     build.add_argument("--work", action="store_true", help="allow later local append operations")
     build.add_argument(
         "--encrypt", action="store_true", help="encrypt using TREEPACK4_PASSCODE or a prompt"
     )
-    build.add_argument("--kdf", choices=["argon2id", "pbkdf2"], default="argon2id")
-    build.add_argument("--level", type=int, default=3)
+    build.add_argument(
+        "--kdf",
+        choices=["argon2id", "pbkdf2"],
+        default="argon2id",
+        help="key derivation for --encrypt (default: argon2id)",
+    )
+    build.add_argument("--level", type=int, default=3, help="zstd compression level (default: 3)")
     build.add_argument("--store", action="store_true", help="store all file payloads uncompressed")
-    build.add_argument("--meta", type=json.loads, help="document metadata as a JSON object")
-    for name, desc in [
-        ("info", "Show the selected version, metadata and commit."),
-        ("ls", "List a directory."),
-        ("cat", "Write the decoded file bytes to stdout."),
-        ("verify", "Check reachable ranges, metadata and file contents."),
-        ("checkout", "Create a new editable v4 working copy."),
-        ("squash", "Export to a fresh immutable v4 archive."),
-        ("recover", "Recover the last verifiable v4 commit to a new archive."),
-        ("patch", "Apply one ordered batch of changes to a local working file."),
+    build.add_argument(
+        "--meta", type=_metadata, metavar="JSON", help="document metadata as a JSON object"
+    )
+
+    def source(name, description, *, local=False):
+        sub = command(name, description)
+        sub.add_argument("source", help="local file" if local else "archive path or HTTP(S) URL")
+        return sub
+
+    source("info", "Show the selected version, metadata and commit.")
+    listing = source("ls", "List a directory.")
+    cat = source("cat", "Write the decoded file bytes to stdout.")
+    for sub in (listing, cat):
+        sub.add_argument("--live", action="store_true", help="source is a live session endpoint")
+    listing.add_argument(
+        "path", nargs="?", default="", help="directory inside the archive (default: root)"
+    )
+    cat.add_argument("path", help="file path inside the archive")
+    source("verify", "Check reachable ranges, metadata and file contents.")
+
+    checkout = source("checkout", "Create a new editable v4 working copy.")
+    squash = source("squash", "Export to a fresh immutable v4 archive.")
+    recover = source(
+        "recover", "Recover the last verifiable v4 commit to a new archive.", local=True
+    )
+    for sub in (checkout, squash, recover):
+        sub.add_argument("output", help="new output path, must not exist")
+    squash.add_argument(
+        "--level", type=int, help="explicitly decode and recompress the file payloads"
+    )
+
+    patch = source(
+        "patch", "Apply one ordered batch of changes to a local working file.", local=True
+    )
+    patch.add_argument("--base", help="require this exact base commit")
+    patch.add_argument(
+        "--recursive", action="store_true", help="allow removing nonempty directories"
+    )
+    ops = patch.add_argument_group(
+        "operations", "Applied in order. Each operation can be repeated."
+    )
+    for op, n, metavar, help_text in [
+        ("put", 2, ("PATH", "FILE"), "add or replace PATH with a local FILE"),
+        ("move", 2, ("OLD", "NEW"), "move an entry to an unused path"),
+        ("remove", 1, "PATH", "remove a file or directory"),
+        ("mkdir", 1, "DIR", "create a directory and its parents"),
+        ("meta", 1, "JSON", "replace document metadata with a JSON object"),
     ]:
-        sub = command(name, desc)
-        sub.add_argument("source")
-        if name in ("ls", "cat"):
-            sub.add_argument(
-                "--live", action="store_true", help="source is a live session endpoint"
-            )
-            if name == "cat":
-                sub.add_argument("path")
-            else:
-                sub.add_argument("path", nargs="?", default="")
-        if name in ("checkout", "squash", "recover"):
-            sub.add_argument("output")
-        if name == "squash":
-            sub.add_argument(
-                "--level", type=int, help="explicitly decode and recompress the file payloads"
-            )
-        if name == "patch":
-            sub.add_argument("--base", help="require this exact base commit")
-            sub.add_argument("--recursive", action="store_true")
-            for op, n, metavar in [
-                ("put", 2, ("PATH", "FILE")),
-                ("move", 2, ("OLD", "NEW")),
-                ("remove", 1, "PATH"),
-                ("mkdir", 1, "DIR"),
-                ("meta", 1, "JSON"),
-            ]:
-                sub.add_argument(
-                    "--" + op, dest="operations", nargs=n, action=_Operation, metavar=metavar
-                )
+        ops.add_argument(
+            "--" + op,
+            dest="operations",
+            nargs=n,
+            action=_Operation,
+            metavar=metavar,
+            help=help_text,
+            type=_metadata if op == "meta" else str,
+        )
+
     server = command("serve", "Serve a directory as a virtual archive or lazy live sessions.")
-    server.add_argument("directory")
-    server.add_argument("--mode", choices=["range", "live"], default="range")
-    server.add_argument("--host", default="127.0.0.1")
-    server.add_argument("--port", type=int, default=0)
+    server.add_argument("directory", help="directory to serve, including hidden files")
+    server.add_argument(
+        "--mode",
+        choices=["range", "live"],
+        default="range",
+        help="serve a virtual archive (range) or browse one level at a time (live)",
+    )
+    server.add_argument("--host", default="127.0.0.1", help="bind address (default: 127.0.0.1)")
+    server.add_argument(
+        "--port", type=int, default=0, help="port number (default: automatically assigned)"
+    )
     server.add_argument("--origin", help="explicit Access-Control-Allow-Origin")
     return p
+
+
+def _passcode(args):
+    if getattr(args, "live", False):
+        if args.ask_passcode:
+            raise ValueError("--ask-passcode cannot be used with --live")
+        return None
+    if args.command == "pack" and not args.encrypt:
+        if args.ask_passcode:
+            raise ValueError("use --encrypt when supplying a passcode for pack")
+        return None
+    secret = os.getenv("TREEPACK4_PASSCODE")
+    if not args.ask_passcode and (args.command != "pack" or secret is not None):
+        return secret
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            return getpass.getpass("Passcode: ")
+    except (EOFError, getpass.GetPassWarning) as exc:
+        raise ValueError("cannot prompt for a passcode here. Set TREEPACK4_PASSCODE") from exc
+
+
+def _patch(args, secret):
+    with edit(args.source, passcode=secret, expected_commit=args.base) as w:
+        for position, (op, values) in enumerate(args.operations, 1):
+            try:
+                if op == "put":
+                    w.put_file(*values)
+                elif op == "move":
+                    w.move(*values)
+                elif op == "remove":
+                    w.remove(*values, recursive=args.recursive)
+                elif op == "mkdir":
+                    w.mkdir(*values)
+                elif op == "meta":
+                    w.set_meta(values[0])
+            except _COMMAND_ERRORS as exc:
+                target = "" if op == "meta" else f" {values[0]!r}"
+                reason = (
+                    "no such path"
+                    if op == "remove" and isinstance(exc, FileNotFoundError)
+                    else str(exc)
+                )
+                raise ValueError(
+                    f"patch operation {position} (--{op}{target}) failed: {reason}"
+                ) from exc
+    return w.commit
+
+
+def _kind(reader, path):
+    entry = reader.stat(path)
+    if entry is None:
+        raise FileNotFoundError(f"{path!r} was not found in the archive")
+    return entry["type"]
+
+
+def _inspect(args, reader):
+    if args.command == "info":
+        info = {
+            "version": reader.version,
+            "encrypted": reader.is_encrypted,
+            "kdf": reader.kdf,
+            "work": reader.is_work,
+            "generation": reader.generation,
+            "commit": reader.commit,
+            "meta": reader.meta,
+        }
+        print(json.dumps(info, ensure_ascii=False, default=lambda data: {"binary_hex": data.hex()}))
+    elif args.command == "ls":
+        entries = reader.list_dir(args.path)
+        if not entries and args.path and _kind(reader, args.path) not in _DIRECTORIES:
+            raise NotADirectoryError(f"{args.path!r} is not a directory")
+        for name, kind in entries:
+            print(f"{kind}\t{name}")
+    elif args.command == "cat":
+        data = reader.read_file(args.path)
+        if data is None:
+            kind = _kind(reader, args.path)
+            if kind in _DIRECTORIES:
+                raise IsADirectoryError(f"{args.path!r} is a directory. Use treepack4 ls")
+            raise ValueError(f"{args.path!r} ({kind}) requires a resolver")
+        sys.stdout.buffer.write(data)
+    elif args.command == "verify":
+        print(f"Verified {reader.verify()} local files")
 
 
 def _run(args):
@@ -107,17 +258,15 @@ def _run(args):
             print(server.url, flush=True)
             server.serve_forever()
         return
-    secret = os.getenv("TREEPACK4_PASSCODE") if not getattr(args, "live", False) else None
-    if args.ask_passcode or (cmd == "pack" and args.encrypt and secret is None):
-        secret = getpass.getpass("Passcode: ")
+    if cmd == "patch" and not args.operations:
+        raise ValueError("specify at least one patch operation")
+    secret = _passcode(args)
     if cmd == "pack":
-        if args.ask_passcode and not args.encrypt:
-            raise ValueError("use --encrypt when supplying a passcode for pack")
         print(
             pack(
                 args.directory,
                 args.output,
-                passcode=secret if args.encrypt else None,
+                passcode=secret,
                 kdf=args.kdf,
                 work=args.work,
                 level=args.level,
@@ -126,21 +275,7 @@ def _run(args):
             )
         )
     elif cmd == "patch":
-        if not args.operations:
-            raise ValueError("specify at least one patch operation")
-        with edit(args.source, passcode=secret, expected_commit=args.base) as w:
-            for op, values in args.operations:
-                if op == "put":
-                    w.put_file(*values)
-                elif op == "move":
-                    w.move(*values)
-                elif op == "remove":
-                    w.remove(*values, recursive=args.recursive)
-                elif op == "mkdir":
-                    w.mkdir(*values)
-                elif op == "meta":
-                    w.set_meta(json.loads(values[0]))
-        print(w.commit)
+        print(_patch(args, secret))
     elif cmd == "squash":
         print(squash(args.source, args.output, passcode=secret, level=args.level))
     elif cmd == "checkout":
@@ -154,32 +289,7 @@ def _run(args):
             else Reader(args.source, passcode=secret)
         )
         with context as reader:
-            if cmd == "info":
-                print(
-                    json.dumps(
-                        {
-                            "version": reader.version,
-                            "encrypted": reader.is_encrypted,
-                            "kdf": reader.kdf,
-                            "work": reader.is_work,
-                            "generation": reader.generation,
-                            "commit": reader.commit,
-                            "meta": reader.meta,
-                        },
-                        ensure_ascii=False,
-                        default=lambda data: {"binary_hex": data.hex()},
-                    )
-                )
-            elif cmd == "ls":
-                for name, kind in reader.list_dir(args.path):
-                    print(f"{kind}\t{name}")
-            elif cmd == "cat":
-                data = reader.read_file(args.path)
-                if data is None:
-                    raise FileNotFoundError(args.path)
-                sys.stdout.buffer.write(data)
-            elif cmd == "verify":
-                print(f"Verified {reader.verify()} local files")
+            _inspect(args, reader)
 
 
 def main(argv=None):
@@ -189,7 +299,10 @@ def main(argv=None):
         _run(args)
     except KeyboardInterrupt:
         return 130
-    except (OSError, ValueError, TypeError, IndexError, OverflowError) as exc:
+    except PasscodeError as exc:
+        print(f"treepack4: {exc}. Use --ask-passcode or set TREEPACK4_PASSCODE", file=sys.stderr)
+        return 1
+    except _COMMAND_ERRORS as exc:
         print(f"treepack4: {exc}", file=sys.stderr)
         return 1
     return 0

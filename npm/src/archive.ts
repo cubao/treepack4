@@ -126,8 +126,9 @@ export class Snapshot {
       throw e;
     }
   }
-  private active() {
+  active() {
     if (this.closed) throw new Error("Archive closed");
+    this.source.signal?.throwIfAborted();
   }
   get commit() {
     return this.footer ? hex(this.footer.commit) : null;

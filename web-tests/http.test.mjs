@@ -143,6 +143,56 @@ test("live directory lists one level at a time, preserves URLs, and stops on con
   assert.equal(seen.length, n);
   r.close();
 });
+test("closing while a data read is pending discards the result, including verification", async () => {
+  const data = (await create()).put("file", "abcdef").finish();
+  for (const run of [
+    (r) => r.readRange("file", 1, 3),
+    (r) => r.readFile("file"),
+    (r) => r.verify(),
+  ]) {
+    const started = Promise.withResolvers();
+    const gate = Promise.withResolvers();
+    const reader = await open({
+      size: data.length,
+      async readAt(start, length) {
+        if (start === 80 || start === 81) {
+          started.resolve();
+          await gate.promise;
+        }
+        return data.slice(start, start + length);
+      },
+    });
+    const before = reader.bytesRead;
+    const pending = run(reader);
+    await started.promise;
+    reader.close();
+    gate.resolve();
+    await assert.rejects(pending, /closed/i);
+    assert.equal(reader.bytesRead, before);
+  }
+});
+
+test("closing an archive discards late resolver results without closing the child", async () => {
+  const data = (await create()).external("file", "x", "mem", 1).mount("lib", "y", "mem").finish();
+  const child = await open(legacy.browse);
+  for (const path of ["file", "lib/README.md"]) {
+    const started = Promise.withResolvers();
+    const gate = Promise.withResolvers();
+    const resolve = () => {
+      started.resolve();
+      return gate.promise;
+    };
+    const r = await open(data, { resolveMount: resolve, resolveExternal: resolve });
+    const pending = r.readFile(path, { resolveRefs: true });
+    await started.promise;
+    r.close();
+    gate.resolve(path === "file" ? new Uint8Array(1) : child);
+    await assert.rejects(pending, /closed/i);
+  }
+  assert.equal(await child.readText("README.md"), "home\n");
+  child.close();
+});
+
 test("closing during page load does not resume a deleted C++ object", async () => {
   let release;
   const r = await open(

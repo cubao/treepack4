@@ -78,10 +78,15 @@ export class Reader implements Tree {
     seen.add(key);
     const prior = this.mounts.get(key);
     if (prior) return prior;
-    const task = Promise.resolve(this.resolvers.resolveMount?.(entry) ?? null).catch((e) => {
-      this.mounts.delete(key);
-      throw e;
-    });
+    const task = Promise.resolve(this.resolvers.resolveMount?.(entry) ?? null)
+      .then((child) => {
+        this.state.active();
+        return child;
+      })
+      .catch((e) => {
+        this.mounts.delete(key);
+        throw e;
+      });
     this.mounts.set(key, task);
     return task;
   }
@@ -201,6 +206,7 @@ export class Reader implements Tree {
   private async file(path: string, file: Descriptor) {
     if (this.cache?.path === path) return this.cache.data.slice();
     const decoded = await this.state.decode(file);
+    this.state.active();
     // Decoders return fresh storage. Only plaintext slices can still alias the source.
     const data = file.compressed || this.encrypted ? decoded : Uint8Array.from(decoded);
     if (
@@ -212,7 +218,9 @@ export class Reader implements Tree {
     return data;
   }
   async readFile(path: string, options: ReadOptions = {}): Promise<Uint8Array | null> {
-    return this.read(pathOf(path), options, new Set());
+    const data = await this.read(pathOf(path), options, new Set());
+    this.state.active();
+    return data;
   }
   private async read(
     path: string,

@@ -112,16 +112,17 @@ export async function checkRange(
     throw error;
   }
 }
+type Load = (start: number, length: number) => Uint8Array | Promise<Uint8Array>;
 export class Bytes {
   size: number;
   bytesRead = 0;
   readonly remote: boolean;
-  private load: (start: number, length: number) => Uint8Array | Promise<Uint8Array>;
+  private load?: Load;
   private tag: string | null | undefined;
   private whole?: Uint8Array;
   private constructor(
     size: number,
-    reader: Bytes["load"],
+    reader: Load,
     readonly signal?: AbortSignal,
     remote = false,
   ) {
@@ -178,7 +179,9 @@ export class Bytes {
         await response.body?.cancel();
         throw new FormatError("Server ignored Range");
       }
-      this.whole = await responseBytes(response, limit);
+      const data = await responseBytes(response, limit);
+      this.active();
+      this.whole = data;
       this.size = this.whole.length;
       this.bytesRead += this.size;
       return this.whole.subarray(start, start + n);
@@ -187,15 +190,20 @@ export class Bytes {
     this.size = range.size;
     return responseBytes(response, n, range.end - start);
   }
-  async read(start: number, n: number): Promise<Uint8Array> {
+  private active() {
+    if (!this.load) throw new Error("Archive closed");
     this.signal?.throwIfAborted();
+    return this.load;
+  }
+  async read(start: number, n: number): Promise<Uint8Array> {
+    const load = this.active();
     integer(start, "offset");
     integer(n);
     if (this.size >= 0 && (start > this.size || n > this.size - start))
       throw new FormatError("Byte range outside archive");
     if (!n) return new Uint8Array();
-    const data = await this.load(start, n);
-    this.signal?.throwIfAborted();
+    const data = await load(start, n);
+    this.active();
     if (!(data instanceof Uint8Array) || data.length !== Math.min(n, this.size - start))
       throw new FormatError("Truncated range");
     if (!this.whole) this.bytesRead += data.length;
@@ -203,8 +211,6 @@ export class Bytes {
   }
   close() {
     this.whole = undefined;
-    this.load = () => {
-      throw new Error("Archive closed");
-    };
+    this.load = undefined;
   }
 }

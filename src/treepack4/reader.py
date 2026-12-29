@@ -34,6 +34,29 @@ class _Pages:
         self.windows = {}
         self.fetched = set()
         self.scans = 0
+        self.complete = False
+
+    def prefetch(self, index, path, recursive):
+        """Read only the current set of reachable pages, including older commits."""
+        if self.complete:
+            return
+        offset = -1
+        window = memoryview(b"")
+
+        def load(start, end, digest, first, stop):
+            nonlocal offset, window
+            if recursive and self.first <= start < end <= self.stop:
+                return self(start, end, digest)
+            if end - start > MAX_INDEX:
+                raise FormatError("oversized stored page")
+            if first != offset or stop - first != len(window):
+                window = memoryview(self.source.read(self.base + first, stop - first))
+                offset = first
+            return self._decode(window[start - first : end - first], digest)
+
+        index.prefetch(path, recursive, load)
+        if recursive:
+            self.complete = True
 
     @contextmanager
     def scan(self):
@@ -54,7 +77,9 @@ class _Pages:
         while start < end:
             offset = self.first + ((start - self.first) // size) * size
             stop = min(self.stop, offset + size)
-            window = self.windows.get(offset)
+            # Keep recently used routing pages when a large scan reaches the
+            # last windows. Their offsets often follow all the leaf pages.
+            window = self.windows.pop(offset, None)
             if window is None:
                 if offset in self.fetched:
                     # An evicted window is never speculatively fetched twice.
@@ -64,8 +89,8 @@ class _Pages:
                 window = memoryview(self.source.read(offset, stop - offset))
                 if len(self.windows) >= 8:
                     self.windows.pop(next(iter(self.windows)))
-                self.windows[offset] = window
                 self.fetched.add(offset)
+            self.windows[offset] = window
             parts.append(window[start - offset : min(stop, end) - offset])
             start = stop
         return parts[0] if len(parts) == 1 else b"".join(parts)
@@ -77,6 +102,9 @@ class _Pages:
             stored = self._scan_range(start, end)
         else:
             stored = self.source.read(start + self.base, end - start)
+        return self._decode(stored, digest)
+
+    def _decode(self, stored, digest):
         if digest:
             check_sha(stored, digest)
         return decompress(self.crypto.open(stored, self.aad), MAX_INDEX)
@@ -295,37 +323,45 @@ class Reader(Tree):
         return self._ensure().lookup(path)
 
     def list_dir(self, path=""):
-        return [Entry(*pair) for pair in self._ensure().list(path, False)]
+        index = self._ensure()
+        if self._footer:
+            self._pages.prefetch(index, path, False)
+        return [Entry(*pair) for pair in index.list(path, False)]
+
+    @contextmanager
+    def _scan(self):
+        index = self._ensure()
+        # A single-generation archive has one contiguous page region. Later
+        # commits can still reference any number of earlier regions.
+        with self._pages.scan():
+            if self._footer and self._footer["previous"]:
+                self._pages.prefetch(index, "", True)
+            yield index
 
     def walk(self):
-        index = self._ensure()
-        with self._pages.scan():
+        with self._scan() as index:
             entries = index.list("", True)
         return (Entry(*pair) for pair in entries)
 
     @property
     def files(self):
-        index = self._ensure()
-        with self._pages.scan():
+        with self._scan() as index:
             return index.files()
 
     def resolve_tree(self, *, resolve_refs=False):
         if resolve_refs:
             return super().resolve_tree(resolve_refs=True)
-        index = self._ensure()
-        with self._pages.scan():
+        with self._scan() as index:
             return index.resolve_tree()
 
     @property
     def inline_values(self):
-        index = self._ensure()
-        with self._pages.scan():
+        with self._scan() as index:
             return index.select(True)
 
     @property
     def refs(self):
-        index = self._ensure()
-        with self._pages.scan():
+        with self._scan() as index:
             return [Entry(*pair) for pair in index.select(False)]
 
     def blob_info(self, path):
@@ -369,6 +405,7 @@ class Reader(Tree):
     def clear_cache(self):
         if self._index is not None:
             self._index.clear_cache()
+            self._pages.complete = False
         self._cache = None
         self._source.clear_cache()
 
@@ -535,5 +572,5 @@ class Reader(Tree):
                 elif digest:
                     check_sha(data, digest)
 
-        with self._pages.scan():
-            return self._index.scan(limit, verify_batch)
+        with self._scan() as index:
+            return index.scan(limit, verify_batch)

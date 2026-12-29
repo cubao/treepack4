@@ -377,8 +377,8 @@ def _copy_tree(reader, writer):
             write(buf)
         return missing
 
-    with reader._pages.scan():
-        reader._ensure().repack(
+    with reader._scan() as index:
+        index.repack(
             writer._index,
             transfer,
             lambda path: _original_size(reader, path, reader.stat(path)),

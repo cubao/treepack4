@@ -138,25 +138,6 @@ class Archive {
         return info;
     }
 
-    // Only descend through shards of this directory for listDir. Recursive
-    // enumeration requests the current frontier in one round trip to JS.
-    void pending(const Node& input, bool recursive, val& list, unsigned& count, unsigned depth,
-                 Size& budget) {
-        require(depth <= max_depth * 2 && budget-- > 0, "directory traversal limit exceeded");
-        auto* node = &input;
-        if (input.kind == Kind::Page) {
-            node = index->cached(input);
-            if (!node) {
-                list.set(count++, request(input.start, input.end, input.sha()));
-                return;
-            }
-        }
-        if (node->kind == Kind::Pages || recursive)
-            for (auto& [_, child] : node->children)
-                if (child.directory())
-                    pending(child, recursive, list, count, depth + 1, budget);
-    }
-
   public:
     val load(const std::string& data, unsigned version, double limit, bool encrypted) {
         return checked([&] {
@@ -236,8 +217,14 @@ class Archive {
             if (node && node->directory()) {
                 auto list = val::array();
                 unsigned count = 0;
-                Size budget = max_items;
-                pending(*node, recursive, list, count, 0, budget);
+                index->pending(*node, recursive, [&](const Node& page, Size first, Size stop) {
+                    auto spec = request(page.start, page.end, page.sha());
+                    if (first != page.start || stop != page.end) {
+                        spec.set("first", js_size(first));
+                        spec.set("stop", js_size(stop));
+                    }
+                    list.set(count++, spec);
+                });
                 if (count) {
                     response.set("pages", list);
                     return response;

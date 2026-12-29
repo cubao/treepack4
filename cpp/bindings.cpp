@@ -162,6 +162,20 @@ nb::object content(const Index& index, View path) {
     return file_info(node);
 }
 
+void prefetch(const Index& index, View path, bool recursive, nb::callable load) {
+    const auto* node = index.find(path);
+    if (!node || !node->directory())
+        return;
+    auto supply = [&](const Node& page, Size first, Size stop) {
+        auto raw =
+            nb::cast<nb::bytes>(load(page.start, page.end, as_bytes(page.sha()), first, stop));
+        index.supply(page.start, page.end, page.sha(), view(raw));
+    };
+    while (index.pending(*node, recursive, supply)) {
+        // Loading one level can reveal another set of adjacent page references.
+    }
+}
+
 size_t scan(const Index& index, Size limit, nb::callable verify) {
     size_t count = 0;
     index.visit_blocks([&](const Blocks& blocks) {
@@ -295,6 +309,7 @@ NB_MODULE(_core, m) {
                  return describe(*node, *fields);
              })
         .def("content", &content)
+        .def("prefetch", &prefetch)
         .def("repack", &repack)
         .def("files", &files)
         .def("scan", &scan)

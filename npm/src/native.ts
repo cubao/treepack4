@@ -31,6 +31,8 @@ export interface PageRef {
   start: number;
   end: number;
   digest: string;
+  first?: number;
+  stop?: number;
 }
 export interface Operations {
   stat: Descriptor | null;

@@ -87,6 +87,7 @@ struct Entry {
 using Visit = std::function<void(const Entry&)>;
 using Blocks = std::vector<const Node*>;
 using VisitBlocks = std::function<void(const Blocks&)>;
+using RequestPage = std::function<void(const Node&, Size, Size)>;
 using Copy = std::function<void(Size, Size, const std::vector<Node*>&)>;
 using MissingSize = std::function<Size(const std::string&)>;
 
@@ -122,9 +123,9 @@ class Index {
         loader_ = std::move(loader);
     }
     const Node* find(View path) const;
-    // Asynchronous frontends may fetch a batch of encoded references, check
-    // their digests, then feed decoded frames into the same native cache.
-    const Node* cached(const Node& page) const;
+    // Report each missing page and its contiguous read window. Bindings
+    // verify and decode each page separately before supplying its frame.
+    std::size_t pending(const Node& node, bool recursive, const RequestPage& request) const;
     const Node& supply(Size start, Size end, View digest, View raw) const;
     void visit(View path, bool recursive, const Visit& emit) const;
     // File nodes in physical order. Borrowed pointers are valid throughout emit.
@@ -149,6 +150,7 @@ class Index {
     void check_idle() const;
     mutable std::map<std::pair<Size, Size>, std::pair<std::string, Node>> cache_;
 
+    const Node* cached(const Node& page) const;
     const Node& resolve(const Node& node) const;
     void traverse(const Node& node, std::string& path, bool recursive, unsigned depth,
                   unsigned pages, View lo, View hi, Size& count, const Visit& emit) const;

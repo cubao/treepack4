@@ -43,6 +43,13 @@ class Index:
     def blob_length(self) -> int: ...
     @property
     def pages_start(self) -> int: ...
+    def prefetch(
+        self,
+        path: str,
+        recursive: bool,
+        load: Callable[[int, int, bytes, int, int], bytes],
+        /,
+    ) -> None: ...
     def scan(
         self,
         limit: int,

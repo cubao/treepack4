@@ -162,6 +162,62 @@ def test_scan_coalesces_only_directory_pages(tmp_path):
         assert len(reads) == 1 and reads[0][1] <= first
 
 
+def test_edited_tree_groups_only_reachable_shards(tmp_path):
+    path = tmp_path / "edited"
+    names = [f"src/{i:05}" for i in range(4000)]
+    with tp.create(path, work=True, page_size=512) as writer:
+        for name in names:
+            writer.put(name, b"x")
+        writer.put("other/data", b"y")
+    raw = path.read_bytes()
+    old_root, record = root(raw)
+    reads = []
+
+    def fetch(start, size):
+        reads.append((start, start + size))
+        return raw[start : start + size]
+
+    target = "src/02000"
+    with tp.Reader(fetch, size=len(raw)) as reader:
+        assert reader.version == 4
+        reads.clear()
+        assert reader.stat(target)["original_size"] == 1
+    replaced = reads.copy()
+    assert replaced
+    with tp.edit(path, page_size=512) as writer:
+        writer.put(target, b"changed")
+    old_size = len(raw)
+    raw = path.read_bytes()
+    latest_root, latest = root(raw)
+    with tp.Reader(fetch, size=len(raw)) as reader:
+        assert reader.generation == 2
+        reads.clear()
+        assert reader.list_dir() == [("other", "dir"), ("src", "dir_index_ref")]
+        assert not reads
+        for recursive in (False, True):
+            reader.clear_cache()
+            reads.clear()
+            if recursive:
+                assert reader.files == ["other/data", *names]
+            else:
+                assert ["src/" + e.name for e in reader.list_dir("src")] == names
+            assert 0 < len(reads) <= 16
+            for start, end in reads:
+                assert (record["pages_start"] <= start < end <= old_root) or (
+                    old_size < latest["pages_start"] <= start < end <= latest_root
+                )
+                assert all(end <= a or start >= b for a, b in replaced)
+        reads.clear()
+        assert reader.files == ["other/data", *names] and not reads
+        assert reader.read_file(target) == b"changed"
+    damaged = bytearray(raw)
+    damaged[record["pages_start"]] ^= 1
+    with tp.Reader(bytes(damaged)) as reader:
+        assert reader.read_file(target) == b"changed"
+        with pytest.raises(tp.IntegrityError):
+            _ = reader.files
+
+
 def test_legacy_unordered_fields_and_optional_size(tmp_path):
     c = zstandard.ZstdCompressor()
     payload = c.compress(b"text")

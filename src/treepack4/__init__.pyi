@@ -221,7 +221,8 @@ class VirtualArchive:
     def __call__(self, start: int, length: int) -> bytes: ...
 
 class LiveReader(Tree):
-    def __init__(self, url: str, *, timeout: float = 30) -> None: ...
+    max_file_size: int
+    def __init__(self, url: str, *, timeout: float = 30, max_file_size: int = ...) -> None: ...
 
 class Server(ThreadingHTTPServer):
     directory: Path

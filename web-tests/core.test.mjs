@@ -240,6 +240,7 @@ test("arbitrary ranges, limits, malformed frames, and isolation from returned bu
   assert.deepEqual(requests.at(-1), [92, 50]);
   assert.equal((await r.readRange("data", 512, 512)).length, 0);
   await assert.rejects(r.readRange("data", 511, 513));
+  await assert.rejects(r.readRange("data", 0, "3"), FormatError);
   const copy = await r.readFile("data");
   copy.fill(0);
   assert.deepEqual(await r.readFile("data"), Uint8Array.from(raw));
@@ -284,6 +285,21 @@ test("explicit external and mounted readers, loops and shared native page cache"
   r.close();
   child.close();
 });
+test("external resolvers must return bytes within the configured limit", async () => {
+  const file = (await create()).external("data", "id", "store", 1).finish();
+  let result = null;
+  const r = await open(file, { maxFileSize: 3, resolveExternal: () => result });
+  const read = () => r.readFile("data", { resolveRefs: true });
+  assert.equal(await read(), null);
+  result = new Uint8Array(3);
+  assert.deepEqual(await read(), result);
+  result = new Uint8Array(4);
+  await assert.rejects(read(), FormatError);
+  result = "abc";
+  await assert.rejects(read(), TypeError);
+  r.close();
+});
+
 test("mounted trees support per-level browse, nested search, whole-tree resolution and cycle checks", async () => {
   const leaf = await open(legacy.browse);
   const middle = await open((await create()).mount("kid", "a", "host").finish(), {

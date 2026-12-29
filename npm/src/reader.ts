@@ -243,6 +243,8 @@ export class Reader implements Tree {
       if (node.type === "value") return utf8(node.value!);
       if (node.type === "external_ref" && opts.resolveRefs) {
         const data = await this.resolvers.resolveExternal?.(node);
+        if (data != null && !(data instanceof Uint8Array))
+          throw new TypeError("External resolver must return Uint8Array or null");
         if (data && data.length > this.state.maxFile)
           throw new FormatError("External file exceeds size limit");
         return data ?? null;
@@ -259,6 +261,7 @@ export class Reader implements Tree {
   }
   async readRange(path: string, start: number, end: number) {
     integer(start, "start");
+    integer(end, "end");
     integer(end - start, "range length", this.state.maxFile);
     const file = await this.stat(path);
     if (file?.type !== "file_blob") return null;

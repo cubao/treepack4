@@ -400,6 +400,23 @@ def test_resolvers(tmp_path):
             r.files_with_refs()
 
 
+def test_external_resolver_contract_and_actual_byte_limit(tmp_path):
+    path = tmp_path / "refs"
+    with tp.create(path) as w:
+        w.external("data", "id", "store", 1)
+    with tp.Reader(path, max_file_size=3) as reader:
+        reader.external_resolver = lambda *_: None
+        assert reader.read_file_with_refs("data") is None
+        reader.external_resolver = lambda *_: b"abc"
+        assert reader.read_file_with_refs("data") == b"abc"
+        reader.external_resolver = lambda *_: b"abcd"
+        with pytest.raises(tp.FormatError, match="limit"):
+            reader.read_file_with_refs("data")
+        reader.external_resolver = lambda *_: "abc"
+        with pytest.raises(TypeError, match="bytes"):
+            reader.read_file_with_refs("data")
+
+
 def test_nested_mount_lookup_stops_at_first_mount(tmp_path):
     top, middle, leaf = [tmp_path / name for name in ("top", "middle", "leaf")]
     prefix = "level/" * 28

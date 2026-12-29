@@ -22,6 +22,22 @@ class ResolutionError(ValueError):
     """A tree mount is cyclic or cannot be resolved."""
 
 
+def _file_limit(value):
+    if type(value) is not int or value < 0:
+        raise ValueError("invalid per-file limit")
+    return value
+
+
+def _check_range(start, end, limit):
+    if (
+        type(start) is not int
+        or type(end) is not int
+        or not 0 <= start <= end
+        or end - start > limit
+    ):
+        raise ValueError("invalid file range")
+
+
 class _Pages:
     """Single lookups stay exact. Scans can fetch adjacent directory pages together."""
 
@@ -174,8 +190,7 @@ class Reader(Tree):
         external_resolver=None,
         max_file_size=MAX_FILE,
     ):
-        if not isinstance(max_file_size, int) or max_file_size < 0:
-            raise ValueError("invalid per-file limit")
+        self.max_file_size = _file_limit(max_file_size)
         self._source = make_source(source, size, headers, timeout)
         self._passcode = passcode
         self._index = None
@@ -183,7 +198,6 @@ class Reader(Tree):
         self._closed = False
         self.ref_resolver = ref_resolver
         self.external_resolver = external_resolver
-        self.max_file_size = max_file_size
         self._children = {}
         self._footer = None
 
@@ -406,8 +420,7 @@ class Reader(Tree):
 
     def read_range(self, path, start, end):
         """Read decoded [start, end). A partial uncompressed read has no whole-file checksum."""
-        if not 0 <= start <= end or end - start > self.max_file_size:
-            raise ValueError("invalid file range")
+        _check_range(start, end, self.max_file_size)
         key = self._ensure().content(path)
         if not isinstance(key, tuple):
             return None
@@ -520,7 +533,13 @@ class Reader(Tree):
             entry, rest = reader._ensure().locate(path)
             kind = entry["type"] if isinstance(entry, dict) else None
             if kind == "external_ref" and reader.external_resolver is not None:
-                return reader.external_resolver(entry["ref"], entry["backend"])
+                data = reader.external_resolver(entry["ref"], entry["backend"])
+                if data is not None:
+                    if not isinstance(data, bytes):
+                        raise TypeError("external resolver must return bytes or None")
+                    if len(data) > reader.max_file_size:
+                        raise FormatError("external file exceeds read limit")
+                return data
             if kind != "treepack_ref":
                 return reader._read_entry(path, entry, follow_symlink)
             reader = reader._mount(entry, seen)

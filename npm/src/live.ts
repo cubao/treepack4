@@ -151,7 +151,8 @@ export class LiveReader implements Tree {
     return this.file(path);
   }
   async readRange(path: string, start: number, end: number) {
-    integer(start);
+    integer(start, "start");
+    integer(end, "end");
     integer(end - start, "range", this.maxFile);
     if (start === end) {
       const d = await this.stat(path);

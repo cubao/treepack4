@@ -8,6 +8,7 @@ import sys
 import threading
 from contextlib import contextmanager, nullcontext
 from http.client import IncompleteRead
+from io import BytesIO
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -157,7 +158,19 @@ class CallbackSource(Source):
         self.size = None if size in (None, -1) else size
 
 
-def http_get(request, timeout, *, span=None, probe=False, expected=None):
+def _bounded_body(response, limit):
+    """Read at most one excess byte, even without Content-Length."""
+    data = BytesIO()
+    while True:
+        part = response.read(min(1 << 20, limit - data.tell() + 1))
+        if not part:
+            return data.getvalue()
+        if len(part) > limit - data.tell():
+            raise FormatError("HTTP body exceeds read limit")
+        data.write(part)
+
+
+def http_get(request, timeout, *, span=None, probe=False, expected=None, limit=None):
     """Read one exact, identity-encoded representation or byte range.
 
     Only an archive header probe may extend past EOF. A live file and a
@@ -184,6 +197,8 @@ def http_get(request, timeout, *, span=None, probe=False, expected=None):
         if span is None:
             if response.status != 200 or "Content-Range" in response.headers:
                 raise OSError("expected complete HTTP 200 response")
+            if limit is None:
+                raise ValueError("missing HTTP body limit")
         else:
             if response.status != 206:
                 raise OSError("expected HTTP 206")
@@ -202,15 +217,17 @@ def http_get(request, timeout, *, span=None, probe=False, expected=None):
         if declared is not None:
             if not re.fullmatch(r"[0-9]+", declared):
                 raise OSError("bad Content-Length")
-            if size is not None and int(declared) != size:
+            length = int(declared)
+            if size is not None and length != size:
                 raise SourceChanged("HTTP range length changed")
+            if size is None and length > limit:
+                raise FormatError("HTTP body exceeds read limit")
+            size = length
         try:
-            data = response.read() if size is None else response.read(size + 1)
+            data = _bounded_body(response, limit) if size is None else response.read(size + 1)
         except IncompleteRead as exc:
             raise SourceChanged("HTTP response interrupted") from exc
-        if (size is not None and len(data) != size) or (
-            declared is not None and len(data) != int(declared)
-        ):
+        if size is not None and len(data) != size:
             raise SourceChanged("HTTP response length changed")
         return data, total, tag
 

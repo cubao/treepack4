@@ -8,24 +8,27 @@ from urllib.error import HTTPError
 from urllib.parse import unquote_plus, urlencode, urlsplit
 from urllib.request import Request
 
+from ._codec import MAX_FILE
 from ._core import FormatError
 from ._source import SourceChanged, http_get
 from .folder import _validate, _walk
-from .reader import Entry, Tree
+from .reader import Entry, Tree, _check_range, _file_limit
 
 _KINDS = ("file_blob", "dir", "symlink")
+_METADATA_LIMIT = 32 << 20
 
 
 class LiveReader(Tree):
     """Remote tree interface with per-request revalidation and no archive offsets."""
 
-    def __init__(self, url, *, timeout=30):
+    def __init__(self, url, *, timeout=30, max_file_size=MAX_FILE):
         self.timeout = timeout
+        self.max_file_size = _file_limit(max_file_size)
         address = urlsplit(url)
         if address.scheme not in ("http", "https") or not address.hostname:
             raise ValueError("live source must be HTTP(S)")
         address = address._replace(path=address.path.rstrip("/"), fragment="")
-        data, _, _ = http_get(Request(address.geturl()), timeout)
+        data, _, _ = http_get(Request(address.geturl()), timeout, limit=_METADATA_LIMIT)
         info = json.loads(data)
         if (
             not isinstance(info, dict)
@@ -51,7 +54,8 @@ class LiveReader(Tree):
         query = "&".join([*self._params, urlencode({"path": _validate(path)})])
         url = self._base._replace(path=self._base.path + op, query=query).geturl()
         try:
-            data, _, _ = http_get(Request(url), self.timeout, span=span)
+            limit = self.max_file_size if op == "file" else _METADATA_LIMIT
+            data, _, _ = http_get(Request(url), self.timeout, span=span, limit=limit)
         except SourceChanged:
             self._failed = True
             raise
@@ -110,6 +114,7 @@ class LiveReader(Tree):
         return self._request("file", path)
 
     def read_range(self, path, start, end):
+        _check_range(start, end, self.max_file_size)
         if start == end:
             info = self.stat(path)
             if info is None or info["type"] == "dir":

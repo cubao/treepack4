@@ -133,6 +133,7 @@ test("live directory lists one level at a time, preserves URLs, and stops on con
   assert.deepEqual(await r.files(), ["f/a + 文"]);
   assert.equal(await r.stat("missing"), null);
   assert.equal(await r.readFile("missing"), null);
+  await assert.rejects(r.readRange("f/a + 文", 1, "3"), FormatError);
   assert.equal((await r.readRange("f/a + 文", 0, 0)).length, 0);
   assert.deepEqual(await r.readFile("f/a + 文"), new TextEncoder().encode("abc"));
   assert.deepEqual(await r.readRange("f/a + 文", 1, 3), new TextEncoder().encode("bc"));

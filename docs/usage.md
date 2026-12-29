@@ -55,7 +55,7 @@ with Reader("child.treepack") as child, Reader(
     tree = parent.resolve_tree(resolve_refs=True)
 ```
 
-`ref_resolver` 返回子读取器，生命周期由调用方管理。`external_resolver` 返回单个文件的字节。`files` 和 `refs` 只枚举当前归档。要求展开整树时，缺失解析器、循环或过深的跨包挂载会抛 `ResolutionError`。按路径查不到目标时返回 `None`。`squash` 保留外部标识，不下载目标。
+`ref_resolver` 返回子读取器，生命周期由调用方管理。`external_resolver` 返回 `bytes` 或 `None`。读取器会检查返回值的实际长度是否超过 `max_file_size`，解析器自身也应限制下载量。`files` 和 `refs` 只枚举当前归档。要求展开整树时，缺失解析器、循环或过深的跨包挂载会抛 `ResolutionError`。按路径查不到目标时返回 `None`。`squash` 保留外部标识，不下载目标。
 
 ## 本地工作文件与整理
 
@@ -158,6 +158,8 @@ try:
 except SourceChanged:
     print("目录已经变化，请重新打开")
 ```
+
+`LiveReader` 默认每次最多读取 512 MiB 文件内容，可用 `max_file_size` 按字节调整。更大的文件可以分段调用 `read_range(path, start, end)`，上限只约束本次的字节数。每个会话、目录或描述符的 JSON 响应上限为 32 MiB。没有 `Content-Length` 的响应也受这些限制。
 
 无需网络时用 `Folder(directory)` 直接按层访问，或用 `v = VirtualArchive(directory)` 和 `Reader(v, size=v.size)` 读取虚拟归档。`serve(directory, mode="live")` 返回已绑定的服务器对象，访问地址为 `server.url`，在上下文中调用 `server.serve_forever()` 开始处理请求。
 

@@ -136,7 +136,8 @@ def live():
                 body = json.dumps(body).encode()
             self.send_response(status)
             for name, value in headers.items():
-                self.send_header(name, value)
+                if value is not None:
+                    self.send_header(name, value)
             if "Content-Length" not in headers:
                 self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -182,6 +183,33 @@ def test_live_stops_after_conflict_or_interruption(live, response):
     with pytest.raises(tp.SourceChanged):
         client.list_dir()
     assert len(seen) == 2
+
+
+@pytest.mark.parametrize("headers", [{}, {"Content-Length": None}])
+def test_live_limits_bodies_with_or_without_length(live, headers, monkeypatch):
+    url, replies, seen = live
+    for limit in (True, -1, 2.5):
+        with pytest.raises(ValueError):
+            tp.LiveReader(url, max_file_size=limit)
+    assert not seen
+    client = tp.LiveReader(url, max_file_size=3)
+    for start, end in [(0, 4), (-1, -1), (1, 0), (0, 1.0), (True, True)]:
+        with pytest.raises(ValueError):
+            client.read_range("data", start, end)
+    assert len(seen) == 1
+    replies["file"] = (200, headers, b"abcd")
+    with pytest.raises(tp.FormatError, match="limit"):
+        client.read_file("data")
+    replies["file"] = (200, headers, b"abc")
+    assert client.read_file("data") == b"abc"
+    replies["file"] = (206, {**headers, "Content-Range": "bytes 1-3/10"}, b"bcd")
+    assert client.read_range("data", 1, 4) == b"bcd"
+    replies["list"] = (200, headers, [["data", "file_blob"]])
+    monkeypatch.setattr("treepack4.live._METADATA_LIMIT", 8)
+    with pytest.raises(tp.FormatError, match="limit"):
+        client.list_dir()
+    with pytest.raises(tp.FormatError, match="limit"):
+        tp.LiveReader(url)
 
 
 def test_live_rejects_partial_files_and_inconsistent_ranges(live):

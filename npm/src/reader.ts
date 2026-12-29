@@ -39,6 +39,9 @@ export class Reader implements Tree {
   get size() {
     return this.state.source.size;
   }
+  get maxFileSize() {
+    return this.state.maxFile;
+  }
   get encrypted() {
     return this.state.seal.kdf !== null;
   }

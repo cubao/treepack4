@@ -247,6 +247,8 @@ test("arbitrary ranges, limits, malformed frames, and isolation from returned bu
   await assert.rejects(r.readFile("bad"), FormatError);
   r.close();
   const limited = await open(bytes, { maxFileSize: 3 });
+  assert.equal(limited.maxFileSize, 3);
+  assert.deepEqual(await limited.readRange("data", 300, 303), Uint8Array.from(raw.slice(300, 303)));
   await assert.rejects(limited.readFile("data"), FormatError);
   assert.equal(await limited.readText("small"), "abc");
   limited.close();

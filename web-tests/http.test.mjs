@@ -126,7 +126,10 @@ test("live directory lists one level at a time, preserves URLs, and stops on con
     }
     return new Response("abc");
   };
-  const r = await openLive(endpoint, { fetch, headers: { "x-test": "value" } });
+  await assert.rejects(openLive(endpoint, { fetch, maxFileSize: -1 }), FormatError);
+  assert.deepEqual(seen, []);
+  const r = await openLive(endpoint, { fetch, headers: { "x-test": "value" }, maxFileSize: 3 });
+  assert.equal(r.maxFileSize, 3);
   assert.equal(r.version, "live");
   assert.deepEqual(await r.listDir(), [{ type: "dir", name: "f" }]);
   assert.deepEqual(seen, ["/data", "/data/example_01/list"]);

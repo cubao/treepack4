@@ -9,6 +9,7 @@ import {
   type EntryType,
   type Entry,
   type Descriptor,
+  type HTTPOptions,
   type OpenOptions,
 } from "./types.js";
 import { fileLimit } from "./archive.js";
@@ -33,15 +34,14 @@ export class LiveReader implements Tree {
   readonly encrypted = false;
   readonly isWork = false;
   private closed = false;
-  private readonly maxFile: number;
   private constructor(
     private readonly session: URL,
-    private readonly opts: OpenOptions,
+    private readonly opts: HTTPOptions,
     public bytesRead: number,
-  ) {
-    this.maxFile = fileLimit(opts);
-  }
+    readonly maxFileSize: number,
+  ) {}
   static async open(address: string | URL, opts: OpenOptions = {}) {
+    const limit = fileLimit(opts);
     const root = httpURL(address);
     root.pathname = root.pathname.replace(/\/+$/, "");
     const data = await complete(await request(root, opts), metadataLimit);
@@ -59,8 +59,8 @@ export class LiveReader implements Tree {
       .split("&")
       .filter((field) => field && !new URLSearchParams(field).has("path"))
       .join("&");
-    const { headers, credentials, fetch, signal, maxFileSize } = opts;
-    return new LiveReader(root, { headers, credentials, fetch, signal, maxFileSize }, data.length);
+    const { headers, credentials, fetch, signal } = opts;
+    return new LiveReader(root, { headers, credentials, fetch, signal }, data.length, limit);
   }
   private async get(action: "list" | "stat" | "file", path: string, span?: [number, number]) {
     if (this.closed) throw new SourceChanged("Session closed");
@@ -79,7 +79,7 @@ export class LiveReader implements Tree {
         await checkRange(res, ...span);
         const length = span[1] - span[0];
         data = await responseBytes(res, length, length);
-      } else data = await complete(res, action === "file" ? this.maxFile : metadataLimit);
+      } else data = await complete(res, action === "file" ? this.maxFileSize : metadataLimit);
       if (this.closed) throw new SourceChanged("Session closed");
       this.bytesRead += data.length;
       return data;
@@ -153,7 +153,7 @@ export class LiveReader implements Tree {
   async readRange(path: string, start: number, end: number) {
     integer(start, "start");
     integer(end, "end");
-    integer(end - start, "range", this.maxFile);
+    integer(end - start, "range", this.maxFileSize);
     if (start === end) {
       const d = await this.stat(path);
       if (!d || d.type === "dir") return null;

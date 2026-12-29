@@ -144,7 +144,9 @@ const view = mountViewer(document.getElementById("viewer"), {
 | 操作 | 行为 |
 | --- | --- |
 | Space 或 Ctrl/Cmd+K | 搜索文件路径，上下键选中，回车跳转。输入 `> 地址` 切换数据源，`?` 打开本标签页最近记录 |
-| Ctrl/Cmd+B | 切换左树。上下键选文件，左右键展开或折叠目录 |
+| Ctrl/Cmd+B | 切换文件树。聚焦树后用上下键移动，Home / End 到首尾，Page Up / Page Down 翻页 |
+| → / ← | 展开目录或进入首个子项，折叠目录或返回父级 |
+| Enter | 打开当前文件，展开或折叠当前目录。目录加载失败显示 Retry，再按一次重试 |
 | T | 在 Markdown 阅读模式切换标题目录。相对链接和媒体从同一归档解析 |
 | Source | 查看只读源码，Ctrl/Cmd+F 查找，Alt+Z 切换换行，Ctrl/Cmd+M 切换小地图 |
 | D | 打开另一份归档，按层合并目录。选中后核对解码字节，查看并排、统一文本、图片或 128 B 一页的字节差异 |

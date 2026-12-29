@@ -155,6 +155,63 @@ def embedded(page):
     print("Browser: custom element, late result suppression and caller-owned reader passed")
 
 
+def tree_navigation(page):
+    page.evaluate(
+        """async () => {
+        const view = document.querySelector('treepack-viewer').viewer;
+        const files = Array.from({length: 10000}, (_, i) => ({
+            name: "file-" + i, type: "symlink",
+        }));
+        window.lists = [];
+        const source = {
+            version: 4, meta: {}, bytesRead: 0, generation: 0,
+            async listDir(path) {
+                window.lists.push(path);
+                if (!path) return [{name:"a",type:"dir"}, {name:"b",type:"dir"}, ...files];
+                if (path === "a") await new Promise(r => { window.releaseDirectory = r });
+                if (path === "b" && window.lists.filter(p => p === "b").length === 1)
+                    throw new Error("Temporary failure");
+                return files;
+            },
+            async stat() { return {type:"symlink",target:"note.txt"} },
+        };
+        await view.open(source, {path:"", name:"Tree navigation"});
+        }"""
+    )
+    tree = page.get_by_role("tree", name="Files")
+    focused = page.locator(".file-row.focused")
+    tree.focus()
+    tree.press("ArrowLeft")
+    tree.press("ArrowRight")
+    expect(entry(page, "a")).to_have_attribute("aria-busy", "true")
+    tree.press("ArrowDown")
+    expect(focused).to_have_attribute("data-path", "b")
+    page.evaluate("window.releaseDirectory()")
+    expect(entry(page, "a/file-9999")).to_be_visible()
+    expect(focused).to_have_attribute("data-path", "b")
+    expect(focused).to_have_attribute("aria-posinset", "2")
+    expect(focused).to_have_attribute("aria-setsize", "10002")
+    expect(tree).to_have_attribute("aria-activedescendant", focused.get_attribute("id"))
+    tree.press("Enter")
+    expect(focused).to_contain_text("Retry")
+    expect(focused).to_have_attribute("aria-description", "Temporary failure. Enter to retry.")
+    tree.press("Enter")
+    expect(entry(page, "b/file-0")).to_be_visible()
+    tree.press("ArrowRight")
+    expect(focused).to_have_attribute("data-path", "b/file-0")
+    tree.press("PageDown")
+    expect(focused).not_to_have_attribute("data-path", "b/file-0")
+    tree.press("ArrowLeft")
+    expect(focused).to_have_attribute("data-path", "b")
+    tree.press("End")
+    expect(focused).to_have_attribute("data-path", "file-9999")
+    tree.press("Enter")
+    expect(entry(page, "file-9999")).to_have_attribute("aria-selected", "true")
+    assert page.evaluate("window.lists") == ["", "a", "b", "b"]
+    assert tree.get_by_role("treeitem").count() < 60
+    print("Browser: focus across lazy loads, directory retry and virtual tree navigation passed")
+
+
 def fixture(folder):
     (folder / "sub").mkdir()
     (folder / "sub" / "hello + 你好.txt").write_bytes(b"hello\n")
@@ -324,6 +381,7 @@ def main():
         )
         sample(page, root, requests, args.geobuf)
         embedded(page)
+        tree_navigation(page)
         for endpoint, is_live in [(normal.url, False), (live.url, True)]:
             page.goto("about:blank")
             remote(page, root, endpoint, is_live, folder, requests)

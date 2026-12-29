@@ -153,8 +153,7 @@ nb::tuple file_info(const Node* node) {
                           as_bytes(node->sha()));
 }
 
-nb::object content(const Index& index, View path) {
-    auto node = index.find(path);
+nb::object content(const Node* node) {
     if (!node)
         return nb::none();
     if (node->kind != Kind::File)
@@ -308,7 +307,13 @@ NB_MODULE(_core, m) {
                      return nb::none();
                  return describe(*node, *fields);
              })
-        .def("content", &content)
+        .def("content", [](const Index& index, View path) { return content(index.find(path)); })
+        .def("locate",
+             [](const Index& index, View path) {
+                 View rest;
+                 const auto* node = index.find(path, &rest);
+                 return nb::make_tuple(content(node), rest);
+             })
         .def("prefetch", &prefetch)
         .def("repack", &repack)
         .def("files", &files)

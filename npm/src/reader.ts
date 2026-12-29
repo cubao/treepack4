@@ -85,34 +85,22 @@ export class Reader implements Tree {
     this.mounts.set(key, task);
     return task;
   }
-  // Look up the longest local name first. Only a missing path or a mount
-  // needs the extra prefix lookups, even when reference resolution is on.
   private async location(
     path: string,
     seen: Set<string>,
   ): Promise<{ tree: Tree; key: string; entry: Descriptor | null }> {
     let tree: Tree = this,
       key = pathOf(path);
-    outer: for (;;) {
-      const entry = await tree.stat(key);
-      if (
-        tree instanceof Reader &&
-        tree.resolvers.resolveMount &&
-        (!entry || entry.type === "treepack_ref")
-      ) {
-        const parts = key.split("/");
-        for (let i = entry ? parts.length : 1; i <= parts.length; i++) {
-          const parent = i === parts.length ? entry : await tree.stat(parts.slice(0, i).join("/"));
-          if (parent?.type !== "treepack_ref") continue;
-          const child = await tree.mount(parent, seen);
-          if (!child) throw new FormatError("Unresolved archive mount");
-          tree = child;
-          key = parts.slice(i).join("/");
-          continue outer;
-        }
-      }
-      return { tree, key, entry };
+    while (tree instanceof Reader && tree.resolvers.resolveMount) {
+      const result = await tree.state.query("locate", key);
+      const entry = Array.isArray(result) ? result[0] : result;
+      if (entry?.type !== "treepack_ref") return { tree, key, entry };
+      const child = await tree.mount(entry, seen);
+      if (!child) throw new FormatError("Unresolved archive mount");
+      tree = child;
+      key = Array.isArray(result) ? result[1] : "";
     }
+    return { tree, key, entry: await tree.stat(key) };
   }
   async stat(path: string, opts: BrowseOptions = {}): Promise<Descriptor | null> {
     if (!opts.resolveRefs || !this.resolvers.resolveMount) return this.state.query("stat", path);
@@ -232,21 +220,16 @@ export class Reader implements Tree {
     seen: Set<string>,
   ): Promise<Uint8Array | null> {
     for (let hop = 0; hop <= 40; hop++) {
-      const node = await this.stat(path);
-      if (!node) {
-        if (!opts.resolveRefs || !this.resolvers.resolveMount) return null;
-        const parts = path.split("/");
-        for (let i = 1; i < parts.length; i++) {
-          const parent = await this.stat(parts.slice(0, i).join("/"));
-          if (parent?.type !== "treepack_ref") continue;
-          const child = await this.mount(parent, seen);
-          if (!child) return null;
-          const rest = parts.slice(i).join("/");
-          return child instanceof Reader
-            ? child.read(rest, opts, seen)
-            : child.readFile(rest, opts);
-        }
-        return null;
+      const node =
+        opts.resolveRefs && this.resolvers.resolveMount
+          ? await this.state.query("locate", path)
+          : await this.stat(path);
+      if (!node) return null;
+      if (Array.isArray(node)) {
+        const [entry, rest] = node;
+        const child = await this.mount(entry, seen);
+        if (!child) return null;
+        return child instanceof Reader ? child.read(rest, opts, seen) : child.readFile(rest, opts);
       }
       if (node.type === "file_blob") return this.file(path, node);
       if (node.type === "value") return utf8(node.value!);

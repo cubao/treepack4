@@ -122,7 +122,9 @@ class Index {
         check_idle();
         loader_ = std::move(loader);
     }
-    const Node* find(View path) const;
+    // With a remainder, stop at the first mount and return the unconsumed
+    // path in the caller's storage. Ordinary lookups never cross a mount.
+    const Node* find(View path, View* remainder = nullptr) const;
     // Report each missing page and its contiguous read window. Bindings
     // verify and decode each page separately before supplying its frame.
     std::size_t pending(const Node& node, bool recursive, const RequestPage& request) const;

@@ -255,15 +255,22 @@ std::size_t Index::pending(const Node& input, bool recursive, const RequestPage&
 
 // A lookup walks string views of the original path. No temporary vector of
 // components or Python dictionary is needed for a file read.
-const Node* Index::find(View path) const {
+const Node* Index::find(View path, View* remainder) const {
+    if (remainder)
+        *remainder = "";
     const Node* node = &record_.tree;
     unsigned depth = 0, pages = 0;
     while (!path.empty()) {
+        auto rest = path;
         auto pos = path.find('/');
         auto part = path.substr(0, pos);
         path.remove_prefix(pos == View::npos ? path.size() : pos + 1);
         if (part.empty())
             continue;
+        if (remainder && node && node->kind == Kind::Mount) {
+            *remainder = rest;
+            return node;
+        }
         require(++depth <= max_depth, "path too deep");
         if (!node)
             continue;

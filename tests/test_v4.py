@@ -307,6 +307,45 @@ def test_resolvers(tmp_path):
             r.files_with_refs()
 
 
+def test_nested_mount_lookup_stops_at_first_mount(tmp_path):
+    top, middle, leaf = [tmp_path / name for name in ("top", "middle", "leaf")]
+    prefix = "level/" * 28
+    with tp.create(top, page_size=1024) as w:
+        for i in range(100):
+            w.put(f"{prefix}file-{i}", b"local")
+        w.mount(prefix + "外部", "bundle", "a")
+        w.symlink("alias", prefix + "外部")
+    with tp.create(middle) as w:
+        w.mount("books", "bundle", "b")
+    with tp.create(leaf) as w:
+        w.put("深/资料", b"inside")
+        w.symlink("深/link", "资料")
+        w.value("inline", "word")
+    calls = []
+
+    def resolve(ref, backend):
+        calls.append((ref, backend))
+        return {"a": second, "b": last}[backend]
+
+    with (
+        tp.Reader(leaf) as last,
+        tp.Reader(middle, ref_resolver=resolve) as second,
+        tp.Reader(top, ref_resolver=resolve) as first,
+    ):
+        path = "/" + prefix + "/外部//books///"
+        assert first.read_file_with_refs(prefix + "file-99") == b"local"
+        assert first.read_file_with_refs(prefix + "file-99/sub") is None
+        assert first.read_file_with_refs(prefix + "missing") is None
+        assert first.read_file_with_refs("alias/books/inline", follow_symlink=True) is None
+        assert first.read_file(path + "inline") is None
+        assert not calls
+        assert first.read_file_with_refs(path + "inline") == b"word"
+        assert first.read_file_with_refs(path + "深/link") == "资料".encode()
+        assert first.read_file_with_refs(path + "深/link/", follow_symlink=True) == b"inside"
+        assert first.read_file_with_refs(path + "missing") is None
+        assert calls == [("bundle", "a"), ("bundle", "b")]
+
+
 def test_coalesced_live_ranges_and_shared_blocks(tmp_path):
     from treepack4._source import CallbackSource
 

@@ -178,7 +178,7 @@ export class Snapshot {
       const result = check(this.index.query(op, key));
       if ("value" in result) return result.value;
       const pages = result.pages;
-      windows ??= new PageWindows(this, op !== "stat" && op !== "list");
+      windows ??= new PageWindows(this, op !== "stat" && op !== "locate" && op !== "list");
       for (let i = 0; i < pages.length; i += 6) {
         await Promise.all(pages.slice(i, i + 6).map((ref) => this.page(ref, windows!)));
       }

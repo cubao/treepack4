@@ -448,9 +448,10 @@ class Reader(Tree):
         return data
 
     def read_file(self, path, *, follow_symlink=False):
-        index = self._ensure()
+        return self._read_entry(path, self._ensure().content(path), follow_symlink)
+
+    def _read_entry(self, path, entry, follow_symlink):
         for hop in range(41):
-            entry = index.content(path)
             if isinstance(entry, tuple):
                 return self._file(entry)
             if not entry:
@@ -478,6 +479,7 @@ class Reader(Tree):
                 elif piece not in (".", ""):
                     stack.append(piece)
             path = "/".join(stack)
+            entry = self._ensure().content(path)
         return None
 
     def _mount(self, entry, seen):
@@ -509,25 +511,19 @@ class Reader(Tree):
         return list(expand(self, "", set()))
 
     def read_file_with_refs(self, path, *, follow_symlink=False):
-        parts = [p for p in path.split("/") if p]
         reader, seen = self, set()
-        while parts:
-            for i in range(len(parts)):
-                local = "/".join(parts[: i + 1])
-                entry = reader.stat(local)
-                if not entry:
-                    return None
-                if entry["type"] == "treepack_ref":
-                    reader = reader._mount(entry, seen)
-                    if reader is None:
-                        return None
-                    seen.add((entry["backend"], entry["ref"]))
-                    parts = parts[i + 1 :]
-                    break
-            else:
-                if entry["type"] == "external_ref" and reader.external_resolver:
-                    return reader.external_resolver(entry["ref"], entry["backend"])
-                return reader.read_file(local, follow_symlink=follow_symlink)
+        while path:
+            entry, rest = reader._ensure().locate(path)
+            kind = entry["type"] if isinstance(entry, dict) else None
+            if kind == "external_ref" and reader.external_resolver is not None:
+                return reader.external_resolver(entry["ref"], entry["backend"])
+            if kind != "treepack_ref":
+                return reader._read_entry(path, entry, follow_symlink)
+            reader = reader._mount(entry, seen)
+            if reader is None:
+                return None
+            seen.add((entry["backend"], entry["ref"]))
+            path = rest
         return None
 
     def verify(self, *, decode=True):

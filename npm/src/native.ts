@@ -36,6 +36,8 @@ export interface PageRef {
 }
 export interface Operations {
   stat: Descriptor | null;
+  // Only allocate a pair when a suffix crosses a mount.
+  locate: Descriptor | null | [mount: Descriptor, remainder: string];
   list: Entry[];
   walk: Entry[];
   files: string[];

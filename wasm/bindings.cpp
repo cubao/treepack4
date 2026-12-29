@@ -201,16 +201,24 @@ class Archive {
         return checked([&] {
             auto response = val::object();
             const Node* node;
+            View rest;
             try {
-                node = index->find(path);
+                node = index->find(path, operation == "locate" ? &rest : nullptr);
             } catch (const Missing& page) {
                 auto list = val::array();
                 list.set(0, request(page.start, page.end, page.digest));
                 response.set("pages", list);
                 return response;
             }
-            if (operation == "stat") {
-                response.set("value", node ? describe(*node) : val::null());
+            if (operation == "stat" || operation == "locate") {
+                auto value = node ? describe(*node) : val::null();
+                if (!rest.empty()) {
+                    auto pair = val::array();
+                    pair.set(0, value);
+                    pair.set(1, std::string(rest));
+                    value = pair;
+                }
+                response.set("value", value);
                 return response;
             }
             bool recursive = operation != "list";

@@ -317,6 +317,11 @@ test("mounted trees support per-level browse, nested search, whole-tree resoluti
     ["a.txt", "b.txt"],
   );
   assert.equal(await reader.readText("vendor/kid/README.md", opts), "home\n");
+  assert.equal(await reader.readText("/vendor///kid/src//a.txt/", opts), "alpha\n");
+  assert.equal(await reader.readFile("vendor/kid/missing", opts), null);
+  assert.equal(await reader.readFile("vendor/kid", opts), null);
+  assert.equal(await reader.stat("vendor/kid/src/missing", opts), null);
+  assert.equal(await reader.stat("own/child", opts), null);
   const full = await reader.resolveTree(opts);
   assert.equal(full.vendor.kid.src["a.txt"].original_size, 6);
   assert.equal(full.type.__proto__.original_size, 4);
@@ -336,6 +341,25 @@ test("mounted trees support per-level browse, nested search, whole-tree resoluti
   const loop = await open(file, { resolveMount: () => loop });
   await assert.rejects(loop.resolveTree(opts), /Cyclic/);
   await assert.rejects(loop.files(opts), /Cyclic/);
+  await assert.rejects(loop.stat("vendor/vendor/f", opts), /Cyclic/);
   await assert.rejects(loop.readFile("vendor/vendor/x", opts), /Cyclic/);
   loop.close();
+});
+
+test("mount lookup passes the UTF-8 suffix to a caller-owned tree", async () => {
+  const prefix = "深/".repeat(28);
+  const archive = (await create()).mount(prefix + "模块", "leaf", "local").finish();
+  const seen = [];
+  const child = {
+    async readFile(path) {
+      seen.push(path);
+      return new TextEncoder().encode(path);
+    },
+  };
+  const reader = await open(archive, { resolveMount: () => child });
+  const mounted = "/" + prefix + "/模块//";
+  assert.equal(await reader.readText(mounted + "图/🌱.txt"), null);
+  assert.equal(await reader.readText(mounted + "图/🌱.txt/", { resolveRefs: true }), "图/🌱.txt");
+  assert.deepEqual(seen, ["图/🌱.txt"]);
+  reader.close();
 });

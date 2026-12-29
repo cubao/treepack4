@@ -1,6 +1,7 @@
 import os
 import random
 import struct
+from types import SimpleNamespace
 
 import pytest
 
@@ -167,6 +168,98 @@ def test_recompress_checkout_and_history(tmp_path):
     with tp.Reader(tmp_path / "out") as r:
         assert r.read_file("renamed") == b"ABCD" * 100
         assert r.blob_info("renamed")["compressed"]
+
+
+@pytest.mark.parametrize("append", [False, True])
+def test_caught_put_errors_do_not_publish_rejected_payloads(tmp_path, append):
+    path = tmp_path / "archive"
+    source = tmp_path / "input"
+    rejected = b"rejected-payload-for-test"
+    source.write_bytes(rejected + bytes(1 << 20))
+    if append:
+        with tp.create(path, work=True) as w:
+            w.put("base", b"previous")
+    previous = path.read_bytes() if append else b""
+    with tp.edit(path) if append else tp.create(path) as w:
+        w.mkdir("dir")
+        w.put("keep", b"safe")
+        with pytest.raises(ValueError):
+            w.put("dir", rejected)
+        with pytest.raises(ValueError):
+            w.put_file("../outside", source, compress=False)
+        with pytest.raises(ValueError):
+            w.put_stored(
+                "keep",
+                rejected,
+                compressed=False,
+                original_size=len(rejected),
+                attributes={"range": [0, 0]},
+            )
+        w.put("last", b"ok")
+    data = path.read_bytes()
+    assert data.startswith(previous) and rejected not in data
+    with tp.Reader(path) as r:
+        assert r.read_file("keep") == b"safe"
+        assert r.stat("last")["range"][0] == r.stat("keep")["range"][1]
+        assert r.verify() == (3 if append else 2)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_changed_disk_input_keeps_previous_descriptor(tmp_path, monkeypatch, stream):
+    path = tmp_path / "archive"
+    source = tmp_path / "input"
+    source.write_bytes(b"changed-during-import")
+    original = os.fstat
+    calls = 0
+
+    def changed(fd):
+        nonlocal calls
+        info = original(fd)
+        calls += 1
+        if calls == 1:
+            return info
+        return SimpleNamespace(st_size=info.st_size, st_mtime_ns=info.st_mtime_ns + 1)
+
+    with tp.create(path) as w:
+        w.put("keep", b"old")
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "fstat", changed)
+            with pytest.raises(tp.ConflictError):
+                w.put_file("keep", source, compress=False if stream else None)
+    assert source.read_bytes() not in path.read_bytes()
+    with tp.Reader(path) as r:
+        assert r.read_file("keep") == b"old" and r.verify() == 1
+
+
+def test_short_staging_writes_are_rolled_back(tmp_path, monkeypatch):
+    path = tmp_path / "archive"
+    source = tmp_path / "input"
+    source.write_bytes(b"partial-data")
+    with tp.create(path) as w:
+        write = w._stream.write
+        with monkeypatch.context() as patch:
+            patch.setattr(w._stream, "write", lambda data: write(data[:-1]))
+            with pytest.raises(OSError, match="short write"):
+                w.put("a", b"partial-data")
+            with pytest.raises(OSError, match="short write"):
+                w.put_file("b", source, compress=False)
+        w.put("c", b"complete")
+    assert b"partial-dat" not in path.read_bytes()
+    with tp.Reader(path) as r:
+        assert r.files == ["c"] and r.verify() == 1
+
+
+def test_failed_staging_rollback_prevents_publication(tmp_path, monkeypatch):
+    path = tmp_path / "archive"
+    with pytest.raises(ValueError, match="transaction is closed"), tp.create(path) as w:
+
+        def fail():
+            raise OSError("truncate failed")
+
+        monkeypatch.setattr(w._stream, "truncate", fail)
+        with pytest.raises(OSError, match="truncate failed"):
+            w.put("../invalid", b"unpublishable")
+    assert not path.exists() and w.commit is None
 
 
 def test_transaction_rollback_and_stale_edits(tmp_path):

@@ -418,6 +418,15 @@ def byte_pages(page, live, folder):
     assert 4096 <= read_count() - before < 8192
     expect(button(page, "Previous page")).to_be_disabled()
     jump = page.get_by_role("spinbutton", name="Page number")
+    before = read_count()
+    original = page.viewport_size
+    hex_view.evaluate("node => node.scrollTop = 480")
+    for width, stride in ((390, 8), (320, 4), (original["width"], 16)):
+        page.set_viewport_size({"width": width, "height": 800})
+        expect(hex_view).to_contain_text(re.compile(rf"^[^\n]*\n{stride:08x} "))
+        assert hex_view.evaluate("node => node.scrollWidth <= node.clientWidth")
+        assert abs(hex_view.evaluate("node => node.scrollTop") * stride / 16 - 480) <= 1
+    assert read_count() == before
     button(page, "Next page").click()
     expect(hex_view).to_contain_text("00001000")
     expect(jump).to_have_value("2")

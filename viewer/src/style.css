@@ -1077,6 +1077,14 @@
   font-size: 13px;
   padding: 18px;
 }
+.tp .hex-cell {
+  display: block;
+  width: 1ch;
+  height: 0;
+}
+.tp.compact .hex {
+  padding-inline: 12px;
+}
 .tp .diff-names,
 .tp .diff-images {
   display: grid;

@@ -30,7 +30,9 @@ export async function hexPane(
       ? { length: source.length, pageSize, read: (a, b) => source.subarray(a, b) }
       : source;
   const count = Math.max(1, Math.ceil(pages.length / pages.pageSize));
-  const out = el("pre", "hex");
+  const cell = el("span", "hex-cell");
+  const text = document.createTextNode("");
+  const out = el("pre", "hex", cell, text);
   const jump = el("input", "hex-page");
   jump.type = "number";
   jump.min = "1";
@@ -59,6 +61,27 @@ export async function hexPane(
     bar.append(el("span", "", "Full file exceeds " + size(controls.limit) + " limit"));
   host.replaceChildren(el("div", "hex-pane", bar, out));
 
+  let columns: 4 | 8 | 16 = 16;
+  function draw(top = 0) {
+    const { bytes, index } = pages.current!;
+    text.data = hexLines(bytes, index * pages.pageSize, columns);
+    out.scrollTop = top;
+  }
+  const digits = Math.max(8, (pages.length - 1).toString(16).length);
+  const resize = new ResizeObserver(([entry]) => {
+    const unit = cell.getBoundingClientRect().width;
+    if (!unit || !scope.active) return;
+    // Three characters of hex and one of ASCII per byte, plus column gaps.
+    const room = entry.contentRect.width / unit - digits;
+    const next = room >= 16 * 4 + 6 ? 16 : room >= 8 * 4 + 3 ? 8 : 4;
+    if (next === columns) return;
+    const top = (out.scrollTop * columns) / next;
+    columns = next;
+    if (pages.current && !jump.readOnly) draw(top);
+  });
+  resize.observe(out);
+  scope.defer(() => resize.disconnect());
+
   function move(index: number) {
     if (index >= 0 && index < count && !jump.disabled && !jump.readOnly)
       void show(index).catch((e) => {
@@ -81,7 +104,7 @@ export async function hexPane(
       jump.readOnly = true;
       nav.setAttribute("aria-busy", "true");
       position.textContent = "Loading page " + (index + 1) + "…";
-      out.textContent = "";
+      text.data = "";
       const bytes = await pages.read(start, end);
       if (!scope.active) return;
       if (!bytes || bytes.length !== end - start) throw new Error("Incomplete byte range.");
@@ -100,8 +123,7 @@ export async function hexPane(
         ? "Bytes " + start.toLocaleString() + "–" + (end - 1).toLocaleString()
         : "Empty file");
     if (controls) position.title = "Only this page is loaded. The full file has not been verified.";
-    out.textContent = hexLines(pages.current.bytes, start);
-    out.scrollTop = 0;
+    draw();
   }
   await show(pages.current?.index ?? 0);
 }

@@ -56,15 +56,18 @@ export function isText(bytes: Uint8Array) {
 export function decoded(bytes: Uint8Array) {
   return new TextDecoder().decode(bytes);
 }
-export function hexLines(data: Uint8Array, offset = 0) {
+export function hexLines(data: Uint8Array, offset = 0, columns: 4 | 8 | 16 = 16) {
   const lines: string[] = [];
-  for (let i = 0; i < data.length; i += 16) {
-    const bytes = data.subarray(i, i + 16);
+  const gap = columns === 16 ? "  " : " ";
+  const digits = Math.max(8, (offset + data.length - 1).toString(16).length);
+  for (let i = 0; i < data.length; i += columns) {
+    const bytes = data.subarray(i, i + columns);
     const hex = Array.from(bytes, (x) => x.toString(16).padStart(2, "0")).join(" ");
     const ascii = Array.from(bytes, (x) =>
       x >= 32 && x < 127 ? String.fromCharCode(x) : ".",
     ).join("");
-    lines.push((offset + i).toString(16).padStart(8, "0") + "    " + hex.padEnd(48) + "  " + ascii);
+    const address = (offset + i).toString(16).padStart(digits, "0");
+    lines.push(address + gap + gap + hex.padEnd(3 * columns) + gap + ascii);
   }
   return lines.join("\n");
 }

@@ -65,6 +65,20 @@ test("byte pages use direct raw extents and keep a complete read separate", asyn
     assert.deepEqual(file.data, data);
   }
 });
+
+test("narrow byte rows keep addresses aligned across 4 GiB and pad the final ASCII column", () => {
+  const data = new TextEncoder().encode("ABCDEFGHIJKLMNOPQ");
+  for (const width of [4, 8, 16]) {
+    const rows = hexLines(data, 0xfffffff0, width).split("\n");
+    assert.equal(rows.length, 16 / width + 1);
+    assert.ok(rows[0].startsWith("0fffffff0 "));
+    assert.ok(rows.at(-1).startsWith("100000000 "));
+    const start = rows[0].indexOf("ABCD");
+    assert.equal(rows.at(-1).indexOf("Q"), start);
+    assert.equal(rows.map((row) => row.slice(start)).join(""), "ABCDEFGHIJKLMNOPQ");
+  }
+});
+
 test("initial selection, nested fuzzy paths, URL fragment and relative links", () => {
   const files = ["README.md", "index.md", "index.html", "README.txt"].map((name) => ({
     name,

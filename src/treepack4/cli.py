@@ -62,7 +62,7 @@ class _Operation(argparse.Action):
 def _parser():
     p = argparse.ArgumentParser(
         prog="treepack4",
-        description="Read TreePack v1–v4. Write only v4.",
+        description="Read TreePack v1 through v4. Write only v4.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Examples
   treepack4 pack ./project project.treepack
@@ -266,7 +266,14 @@ def _inspect(args, reader):
             "commit": reader.commit,
             "meta": reader.meta,
         }
-        print(json.dumps(info, ensure_ascii=False, default=lambda data: {"binary_hex": data.hex()}))
+
+        def binary(data):
+            return {"binary_hex": data.hex()}
+
+        try:
+            print(json.dumps(info, ensure_ascii=False, default=binary))
+        except UnicodeEncodeError:
+            print(json.dumps(info, default=binary))
     elif args.command == "ls":
         entries = reader.list_dir(args.path)
         if not entries and args.path and _kind(reader, args.path) not in _DIRECTORIES:
@@ -275,11 +282,15 @@ def _inspect(args, reader):
             print(json.dumps([{"name": name, "type": kind} for name, kind in entries]))
         else:
             for name, kind in entries:
-                print(f"{kind}\t{name}")
+                try:
+                    print(f"{kind}\t{name}")
+                except UnicodeEncodeError:
+                    print(f"{kind}\t{json.dumps(name)}")
     elif args.command == "cat":
         sys.stdout.buffer.write(_cat(reader, args.path, args.range))
     elif args.command == "verify":
-        print(f"Verified {reader.verify()} local files")
+        count = reader.verify()
+        print(f"Verified {count} local file{'s' if count != 1 else ''}")
 
 
 def _run(args):

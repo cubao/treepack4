@@ -42,6 +42,22 @@ def test_help_and_version(cli):
     assert b"Applied in order" in cli("patch", "--help")
 
 
+def test_redirected_output_with_ascii_encoding(cli, tmp_path, monkeypatch):
+    name = "示例\U00010400"
+    with tp.create(tmp_path / "tree", meta={"label": name, "raw": b"\xff"}) as w:
+        w.put(name, b"data")
+        w.put("plain", b"\x00\xff")
+    monkeypatch.setenv("PYTHONIOENCODING", "ascii")
+    assert b"treepack4 pack" in cli("--help")
+    assert json.loads(cli("info", "tree"))["meta"] == {"label": name, "raw": {"binary_hex": "ff"}}
+    assert [item["name"] for item in json.loads(cli("ls", "tree", "--json"))] == ["plain", name]
+    lines = cli("ls", "tree").splitlines()
+    assert lines[0] == b"file_blob\tplain"
+    assert json.loads(lines[1].split(b"\t")[1]) == name
+    assert cli("cat", "tree", "plain") == b"\x00\xff"
+    assert cli("verify", "tree").strip() == b"Verified 2 local files"
+
+
 def test_empty_missing_and_wrong_kind(cli, tmp_path):
     with tp.create(tmp_path / "tree") as w:
         w.mkdir("empty")
@@ -163,7 +179,7 @@ def test_patch_order_and_commit_guard(tmp_path, cli):
     frozen = cli("squash", "draft", "two").strip().decode()
     meta = json.loads(cli("info", "two"))
     assert meta["meta"] == {"v": 2} and meta["commit"] == frozen and not meta["work"]
-    assert cli("verify", "two").startswith(b"Verified 1")
+    assert cli("verify", "two").strip() == b"Verified 1 local file"
     with (tmp_path / "draft").open("ab") as stream:
         stream.write(b"unfinished")
     recovered = json.loads(cli("recover", "draft", "clean"))

@@ -98,6 +98,8 @@ try {
 
 上述示例供 Vite 等构建工具使用。也可通过 `element.source` 传入浏览器文件、二进制数据或已打开的 `Tree`。在 `treepack-mount` 后访问 `element.viewer`，文件切换时监听 `treepack-select`。修改 `path` 可复用已打开的归档。
 
+调用 `await viewer.open(source, { path })` 时，查看器先取得新归档的根目录。打开或加载根目录失败时，原归档仍可用，点击 **Return to archive** 可重新显示先前的文件。开始对比时，两侧根目录都成功才切换。若根目录已打开但指定的初始路径不存在，查看器保留新归档并显示路径错误，`open()` 返回的 Promise 会被拒绝。调用方传入的 `Tree` 由调用方负责关闭。
+
 ### Vue 3 中使用
 
 ```vue

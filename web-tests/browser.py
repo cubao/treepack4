@@ -173,6 +173,50 @@ def embedded(page):
     print("Browser: custom element, late result suppression and caller-owned reader passed")
 
 
+def archive_switches(page):
+    result = page.evaluate(
+        """async () => {
+        const host = document.querySelector("treepack-viewer");
+        const view = host.viewer, original = view.reader, path = view.path;
+        const broken = { async listDir() { throw new Error("Root unavailable") } };
+        const rejected = async p => p.then(() => "", e => e.message);
+        const failed = await rejected(view.open(broken));
+        const preserved = view.reader === original && view.path === path;
+        if (!preserved) return {failed, preserved};
+        host.shadowRoot.querySelector('[aria-label="Return to archive"]').click();
+        await new Promise(done => host.addEventListener("treepack-select", done, {once:true}));
+        const title = host.shadowRoot.querySelector(".markdown h1").textContent;
+        const compared = await rejected(view.compare(broken));
+        if (view.comparing || view.reader !== original) return {compared};
+        let release, started;
+        const wait = new Promise(done => { started = done });
+        const slow = { listDir() {
+            started();
+            return new Promise((resolve, reject) => { release = () => reject(new Error("stale")) });
+        }};
+        const earlier = view.open(slow);
+        await wait;
+        await view.select("README.md");
+        release();
+        await earlier;
+        const late = host.shadowRoot.querySelector(".markdown h1").textContent;
+        await view.open(original, {path:"field-notes.md"});
+        const missing = await rejected(view.open(original, {path:"missing.txt"}));
+        return {failed, preserved, title, compared, late, missing, readable:(await original.listDir()).length>0};
+        }"""
+    )
+    assert result == {
+        "failed": "Root unavailable",
+        "preserved": True,
+        "title": "Field notes",
+        "compared": "Root unavailable",
+        "late": "North Coast Survey",
+        "missing": "Path not found — missing.txt",
+        "readable": True,
+    }, result
+    print("Browser: failed opens preserve the previous archive and late roots are ignored")
+
+
 def tree_navigation(page):
     page.evaluate(
         """async () => {
@@ -435,6 +479,7 @@ def main():
         )
         sample(page, root, requests, args.geobuf)
         embedded(page)
+        archive_switches(page)
         tree_navigation(page)
         for endpoint, is_live in [(normal.url, False), (live.url, True)]:
             page.goto("about:blank")

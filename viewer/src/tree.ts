@@ -1,4 +1,4 @@
-import { directory, type Entry, type Tree } from "@cubao/treepack4";
+import { directory, type Tree } from "@cubao/treepack4";
 import { ChevronRight } from "lucide";
 import { el, icon, message } from "./dom.js";
 import { fileIcon } from "./icons.js";
@@ -13,6 +13,21 @@ interface Line {
   position: number;
   siblings: number;
 }
+export async function directoryEntries(
+  a: Tree,
+  b?: Tree,
+  path = "",
+  parent?: Pair,
+): Promise<Pair[]> {
+  const [left, right] = await Promise.all([
+    !parent || directory(parent.left?.type) ? a.listDir(path, { resolveRefs: true }) : [],
+    b && (!parent || directory(parent.right?.type)) ? b.listDir(path, { resolveRefs: true }) : [],
+  ]);
+  return b
+    ? merged(left, right)
+    : sortEntries([...left]).map((entry) => ({ ...entry, left: entry, status: "?" }));
+}
+
 /** Materialize only expanded directories. Virtualize even a single very wide directory. */
 export class FileTree {
   private children = new Map<string, Pair[]>();
@@ -32,6 +47,7 @@ export class FileTree {
     private host: HTMLElement,
     private a: Tree,
     private b: Tree | undefined,
+    root: Pair[],
     private choose: (path: string) => void,
     private changed: () => void,
   ) {
@@ -40,6 +56,8 @@ export class FileTree {
     host.tabIndex = 0;
     host.onkeydown = (event) => this.keydown(event);
     this.viewport = new TreeViewport(host, (i) => this.row(i));
+    this.children.set("", root);
+    this.flatten();
   }
   dispose() {
     this.active = false;
@@ -71,38 +89,22 @@ export class FileTree {
     });
     return pending;
   }
-  private async load(path: string, parent?: Pair) {
+  private async load(path: string, parent: Pair) {
     const prior = this.pending.get(path);
     if (prior) return prior;
-    const load = async () => {
-      const [left, right] = await Promise.all([
-        !parent || directory(parent.left?.type) ? this.a.listDir(path, { resolveRefs: true }) : [],
-        this.b && (!parent || directory(parent.right?.type))
-          ? this.b.listDir(path, { resolveRefs: true })
-          : [],
-      ]);
-      const entries: Pair[] = this.b
-        ? merged(left, right)
-        : sortEntries([...left]).map((entry) => ({ ...entry, left: entry, status: "?" }));
+    const task = directoryEntries(this.a, this.b, path, parent);
+    this.pending.set(path, task);
+    try {
+      const entries = await task;
       this.children.set(path, entries);
       this.failures.delete(path);
       return entries;
-    };
-    const task = load();
-    this.pending.set(path, task);
-    try {
-      return await task;
     } catch (error) {
       this.failures.set(path, message(error));
       throw error;
     } finally {
       this.pending.delete(path);
     }
-  }
-  async start(): Promise<Entry[]> {
-    const root = await this.load("");
-    if (this.active) this.flatten();
-    return root;
   }
   async reveal(path: string, extra?: string[]) {
     const epoch = ++this.epoch;

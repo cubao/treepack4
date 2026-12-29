@@ -5,6 +5,7 @@ import "@cubao/treepack4-viewer/element";
 import { legacy } from "./vectors.mjs";
 import { archiveURL, fuzzy, linkTarget, initialFile, matchRanges } from "../viewer/dist/paths.js";
 import { hashState, writeHash, acquire } from "../viewer/dist/navigation.js";
+import { Opening } from "../viewer/dist/opening.js";
 import { delimited, format, hexLines } from "../viewer/dist/data.js";
 import { arrayPreview } from "../viewer/dist/arrays.js";
 import { differences, merged } from "../viewer/dist/compare.js";
@@ -216,4 +217,29 @@ test("an empty or unsupported address cannot be opened from the finder", () => {
   assert.throws(() => archiveURL("treepack="));
   assert.throws(() => archiveURL("https://demo.example/#treepack=data%3Atext"));
   assert.equal(archiveURL("treepack=https%3A%2F%2Fdemo.example%2Fa"), "https://demo.example/a");
+});
+
+test("a cancelled opening releases only newly acquired readers", async () => {
+  const initial = new Opening([], {}, false, assert.fail);
+  const active = await initial.open(legacy.browse, {}, "view");
+  initial.commit(active);
+  const next = new Opening([active], {}, true, assert.fail);
+  assert.equal(await next.open(active.source, {}, "left"), active);
+  const temporary = await next.open(legacy.browse.slice(), {}, "right");
+  next.cancel();
+  await assert.rejects(temporary.tree.listDir(), /closed/i);
+  await assert.rejects(next.open(active.source, {}, "view"), { name: "AbortError" });
+  assert.ok((await active.tree.listDir()).length);
+
+  const replacement = new Opening([active], {}, false, assert.fail);
+  const borrowed = {
+    listDir() {
+      return [];
+    },
+    close: assert.fail,
+  };
+  const chosen = await replacement.open(borrowed, {}, "view");
+  replacement.commit(chosen);
+  await assert.rejects(active.tree.listDir(), /closed/i);
+  chosen.release();
 });

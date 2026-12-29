@@ -62,6 +62,8 @@ import "@cubao/treepack4-viewer/element";
 
 In Vue, call `mountViewer` on a template ref in `onMounted` and `view.destroy()` in `onBeforeUnmount`. In React, do the same inside an effect and its cleanup. Neither framework is required.
 
+`view.open()` and `view.compare()` keep the current archive available until the new root listings succeed. If opening fails, use **Return to archive** to resume reading. A missing initial path rejects the promise after the new archive opens, so you can still select another file in it.
+
 ## What opens
 
 - Directory listings load as you expand them. The tree renders a window of rows. Find by name or path with Space or Ctrl/Cmd+K. First search traverses the index, including live subdirectories.

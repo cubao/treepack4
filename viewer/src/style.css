@@ -554,6 +554,10 @@
   color: var(--muted);
   overflow-wrap: anywhere;
 }
+.tp .recovery {
+  flex-wrap: wrap;
+  justify-content: center;
+}
 .tp .welcome h2 {
   font-size: 23px;
   font-weight: 640;

@@ -417,6 +417,39 @@ def test_external_resolver_contract_and_actual_byte_limit(tmp_path):
             reader.read_file_with_refs("data")
 
 
+def test_byte_limit_applies_to_text_links_and_each_mount(tmp_path):
+    root, middle, leaf = (tmp_path / name for name in ("root", "middle", "leaf"))
+    with tp.create(root) as w:
+        w.mount("lib", "middle", "test")
+        w.value("inline", "你好")
+        w.symlink("link", "long-name")
+        w.put("long-name", b"ok")
+    with tp.create(middle) as w:
+        w.mount("nested", "leaf", "test")
+    with tp.create(leaf) as w:
+        w.put("raw", b"abcd", compress=False)
+        w.put("packed", b"abcd", compress=True)
+        w.value("text", "中")
+        w.external("outside", "key", "store", 0)
+    with tp.Reader(root, max_file_size=3) as r:
+        for name in ("inline", "link"):
+            with pytest.raises(tp.FormatError, match="limit"):
+                r.read_file(name)
+        assert r.read_file("link", follow_symlink=True) == b"ok"
+    for outer, inner in [(3, 100), (100, 3)]:
+        with (
+            tp.Reader(leaf, external_resolver=lambda *_: b"abcd") as child,
+            tp.Reader(middle, max_file_size=inner, ref_resolver=lambda *_: child) as parent,
+            tp.Reader(root, max_file_size=outer, ref_resolver=lambda *_: parent) as r,
+        ):
+            assert child.read_file("raw") == b"abcd"
+            for member in ("raw", "packed", "outside"):
+                with pytest.raises(tp.FormatError, match="limit"):
+                    r.read_file_with_refs("lib/nested/" + member)
+            assert r.read_file_with_refs("lib/nested/text") == "中".encode()
+            assert child.read_file("packed") == b"abcd"
+
+
 def test_nested_mount_lookup_stops_at_first_mount(tmp_path):
     top, middle, leaf = [tmp_path / name for name in ("top", "middle", "leaf")]
     prefix = "level/" * 28

@@ -28,6 +28,14 @@ def _file_limit(value):
     return value
 
 
+def _inline_bytes(text, limit):
+    if len(text) <= limit:
+        data = text.encode()
+        if len(data) <= limit:
+            return data
+    raise FormatError("file exceeds read limit")
+
+
 def _check_range(start, end, limit):
     if (
         type(start) is not int
@@ -385,9 +393,9 @@ class Reader(Tree):
             "original_size": entry.get("original_size", e - s),
         }
 
-    def _stored(self, key, data=None):
+    def _stored(self, key, data=None, limit=None):
         start, end, _, _, digest = key
-        if end - start > self.max_file_size + (8 << 20):
+        if end - start > (self.max_file_size if limit is None else limit) + (8 << 20):
             raise FormatError("stored file exceeds read limit")
         if data is None:
             data = self._source.read_blob(self._base + start, end - start)
@@ -400,8 +408,8 @@ class Reader(Tree):
         key = self._ensure().content(path)
         return self._stored(key) if isinstance(key, tuple) else None
 
-    def _raw(self, key, stored=None):
-        data = self._stored(key, stored)
+    def _raw(self, key, stored=None, limit=None):
+        data = self._stored(key, stored, limit)
         if not self._crypto.info:
             return data
         return self._crypto.open(data, b"treepack-v4-file" if self._footer else b"treepack-v3-blob")
@@ -436,15 +444,21 @@ class Reader(Tree):
             return self._file(key)
         return self._source.read(self._base + left + start, end - start)
 
-    def _file(self, key, stored=None):
+    def _file(self, key, stored=None, limit=None):
+        if limit is None:
+            limit = self.max_file_size
         if stored is None and self._cache and key == self._cache[0]:
+            if len(self._cache[1]) > limit:
+                raise FormatError("file exceeds read limit")
             return self._cache[1]
-        _, _, compressed, original, _ = key
-        if original is not None and original > self.max_file_size:
+        start, end, compressed, original, _ = key
+        if (original is not None and original > limit) or (
+            not compressed and not self._crypto.info and end - start > limit
+        ):
             raise FormatError("file exceeds read limit")
-        raw = self._raw(key, stored)
-        data = decompress(raw, self.max_file_size) if compressed else raw
-        if len(data) > self.max_file_size or (self._footer and len(data) != original):
+        raw = self._raw(key, stored, limit)
+        data = decompress(raw, limit) if compressed else raw
+        if len(data) > limit or (self._footer and len(data) != original):
             raise IntegrityError("wrong decoded file size")
         if (
             stored is None
@@ -456,22 +470,24 @@ class Reader(Tree):
         return data
 
     def read_file(self, path, *, follow_symlink=False):
-        return self._read_entry(path, self._ensure().content(path), follow_symlink)
+        return self._read_entry(
+            path, self._ensure().content(path), follow_symlink, self.max_file_size
+        )
 
-    def _read_entry(self, path, entry, follow_symlink):
+    def _read_entry(self, path, entry, follow_symlink, limit):
         for hop in range(41):
             if isinstance(entry, tuple):
-                return self._file(entry)
+                return self._file(entry, limit=limit)
             if not entry:
                 return None
             tag = entry["type"]
             if tag == "value":
-                return entry["value"].encode()
+                return _inline_bytes(entry["value"], limit)
             if tag != "symlink":
                 return None
             target = entry["target"]
             if not follow_symlink:
-                return target.encode()
+                return _inline_bytes(target, limit)
             if hop == 40:
                 return None
             # Legacy absolute targets were interpreted relative to the parent.
@@ -529,6 +545,7 @@ class Reader(Tree):
 
     def read_file_with_refs(self, path, *, follow_symlink=False):
         reader, seen = self, set()
+        limit = self.max_file_size
         while path:
             entry, rest = reader._ensure().locate(path)
             kind = entry["type"] if isinstance(entry, dict) else None
@@ -537,14 +554,15 @@ class Reader(Tree):
                 if data is not None:
                     if not isinstance(data, bytes):
                         raise TypeError("external resolver must return bytes or None")
-                    if len(data) > reader.max_file_size:
+                    if len(data) > limit:
                         raise FormatError("external file exceeds read limit")
                 return data
             if kind != "treepack_ref":
-                return reader._read_entry(path, entry, follow_symlink)
+                return reader._read_entry(path, entry, follow_symlink, limit)
             reader = reader._mount(entry, seen)
             if reader is None:
                 return None
+            limit = min(limit, reader.max_file_size)
             seen.add((entry["backend"], entry["ref"]))
             path = rest
         return None

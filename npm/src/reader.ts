@@ -19,6 +19,18 @@ import {
   type OpenOptions,
 } from "./types.js";
 
+function checkedBytes(data: Uint8Array | null, limit: number) {
+  if (data !== null && !(data instanceof Uint8Array))
+    throw new TypeError("Expected Uint8Array or null from a file resolver");
+  if (data && data.byteLength > limit) throw new FormatError("File exceeds size limit");
+  return data;
+}
+
+function inlineBytes(text: string, limit: number) {
+  if (text.length > limit) throw new FormatError("File exceeds size limit");
+  return checkedBytes(utf8(text), limit);
+}
+
 export class Reader implements Tree {
   private readonly mounts = new Map<string, Promise<Tree | null>>();
   private cache?: { path: string; data: Uint8Array };
@@ -226,9 +238,12 @@ export class Reader implements Tree {
     const file = await this.stat(path);
     return file?.type === "file_blob" ? Uint8Array.from(await this.state.raw(file)) : null;
   }
-  private async file(path: string, file: Descriptor) {
-    if (this.cache?.path === path) return this.cache.data.slice();
-    const decoded = await this.state.decode(file);
+  private async file(path: string, file: Descriptor, limit = this.maxFileSize) {
+    if (this.cache?.path === path) {
+      checkedBytes(this.cache.data, limit);
+      return this.cache.data.slice();
+    }
+    const decoded = await this.state.decode(file, limit);
     this.state.active();
     // Decoders return fresh storage. Only plaintext slices can still alias the source.
     const data = file.compressed || this.encrypted ? decoded : Uint8Array.from(decoded);
@@ -247,6 +262,7 @@ export class Reader implements Tree {
     path: string,
     opts: ReadOptions,
     seen: Set<string>,
+    limit = this.maxFileSize,
   ): Promise<Uint8Array | null> {
     for (let hop = 0; hop <= 40; hop++) {
       const node =
@@ -256,20 +272,21 @@ export class Reader implements Tree {
       if (!node) return null;
       if (Array.isArray(node)) {
         const [child, rest] = node;
-        return child instanceof Reader ? child.read(rest, opts, seen) : child.readFile(rest, opts);
+        const bound = Math.min(limit, integer(child.maxFileSize ?? limit, "maxFileSize"));
+        return this.accept(
+          child instanceof Reader
+            ? await child.read(rest, opts, seen, bound)
+            : checkedBytes(await child.readFile(rest, opts), bound),
+        );
       }
-      if (node.type === "file_blob") return this.file(path, node);
-      if (node.type === "value") return utf8(node.value!);
+      if (node.type === "file_blob") return this.file(path, node, limit);
+      if (node.type === "value") return inlineBytes(node.value!, limit);
       if (node.type === "external_ref" && opts.resolveRefs) {
         const data = await this.resolvers.resolveExternal?.(node);
-        if (data != null && !(data instanceof Uint8Array))
-          throw new TypeError("External resolver must return Uint8Array or null");
-        if (data && data.length > this.state.maxFile)
-          throw new FormatError("External file exceeds size limit");
-        return data ?? null;
+        return checkedBytes(data ?? null, limit);
       }
       if (node.type !== "symlink") return null;
-      if (!opts.followSymlink) return utf8(node.target!);
+      if (!opts.followSymlink) return inlineBytes(node.target!, limit);
       path = relativePath(path, node.target!, this.version === 4);
     }
     return null;

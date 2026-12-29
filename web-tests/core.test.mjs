@@ -302,6 +302,43 @@ test("external resolvers must return bytes within the configured limit", async (
   r.close();
 });
 
+test("file limits cover UTF-8 bytes and the smallest limit on a mount path", async () => {
+  const root = (await create())
+    .mount("lib", "middle", "test")
+    .value("inline", "你好")
+    .symlink("link", "long-name")
+    .put("long-name", "ok")
+    .finish();
+  const middle = (await create()).mount("nested", "leaf", "test").finish();
+  const leaf = (await create())
+    .put("raw", "abcd", { compress: false })
+    .put("packed", "abcd", { compress: true })
+    .value("text", "中")
+    .external("outside", "key", "store", 0)
+    .finish();
+  const local = await open(root, { maxFileSize: 3 });
+  for (const name of ["inline", "link"]) await assert.rejects(local.readFile(name), FormatError);
+  assert.equal(await local.readText("link", { followSymlink: true }), "ok");
+  local.close();
+  const opts = { resolveRefs: true };
+  for (const [outer, inner] of [
+    [3, 100],
+    [100, 3],
+  ]) {
+    const child = await open(leaf, { resolveExternal: () => new Uint8Array(4) });
+    const parent = await open(middle, { resolveMount: () => child, maxFileSize: inner });
+    const reader = await open(root, { resolveMount: () => parent, maxFileSize: outer });
+    assert.equal(await child.readText("raw"), "abcd");
+    for (const name of ["raw", "packed", "outside"])
+      await assert.rejects(reader.readFile("lib/nested/" + name, opts), FormatError);
+    assert.equal(await reader.readText("lib/nested/text", opts), "中");
+    assert.equal(await child.readText("packed"), "abcd");
+    reader.close();
+    parent.close();
+    child.close();
+  }
+});
+
 test("mounted trees support per-level browse, nested search, whole-tree resolution and cycle checks", async () => {
   const leaf = await open(legacy.browse);
   const middle = await open((await create()).mount("kid", "a", "host").finish(), {

@@ -186,24 +186,26 @@ export class Snapshot {
     }
     throw new FormatError("Too many nested pages");
   }
-  async stored(file: Descriptor) {
+  async stored(file: Descriptor, limit = this.maxFile) {
     this.active();
     const [start, end] = file.range!;
-    const n = integer(end - start, "stored size", this.maxFile + 8 * MiB);
+    const n = integer(end - start, "stored size", limit + 8 * MiB);
     const bytes = await this.source.read(this.base + start, n);
     this.active();
     verifyDigest(bytes, file.stored_sha256);
     return bytes;
   }
-  async raw(file: Descriptor) {
-    const data = await this.stored(file);
+  async raw(file: Descriptor, limit = this.maxFile) {
+    const data = await this.stored(file, limit);
     return this.seal.unseal(data, this.footer ? FILE : LEGACY_BLOB);
   }
-  async decode(file: Descriptor) {
-    if (file.original_size !== undefined) integer(file.original_size, "file size", this.maxFile);
-    const raw = await this.raw(file);
-    const data = file.compressed ? decompress(raw, this.maxFile) : raw;
-    if (data.length > this.maxFile || (this.footer && data.length !== file.original_size))
+  async decode(file: Descriptor, limit = this.maxFile) {
+    if (file.original_size !== undefined) integer(file.original_size, "file size", limit);
+    if (!file.compressed && !this.seal.kdf)
+      integer(file.range![1] - file.range![0], "file size", limit);
+    const raw = await this.raw(file, limit);
+    const data = file.compressed ? decompress(raw, limit) : raw;
+    if (data.length > limit || (this.footer && data.length !== file.original_size))
       throw new IntegrityError("Wrong decoded size");
     return data;
   }

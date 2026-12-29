@@ -55,7 +55,9 @@ with Reader("child.treepack") as child, Reader(
     tree = parent.resolve_tree(resolve_refs=True)
 ```
 
-`ref_resolver` 返回子读取器，生命周期由调用方管理。`external_resolver` 返回 `bytes` 或 `None`。读取器会检查返回值的实际长度是否超过 `max_file_size`，解析器自身也应限制下载量。`files` 和 `refs` 只枚举当前归档。要求展开整树时，缺失解析器、循环或过深的跨包挂载会抛 `ResolutionError`。按路径查不到目标时返回 `None`。`squash` 保留外部标识，不下载目标。
+`ref_resolver` 返回子读取器，生命周期由调用方管理。`external_resolver` 返回 `bytes` 或 `None`。`files` 和 `refs` 只枚举当前归档。要求展开整树时，缺失解析器、循环或过深的跨包挂载会抛 `ResolutionError`。按路径查不到目标时返回 `None`。`squash` 保留外部标识，不下载目标。
+
+`max_file_size` 约束文件读取返回的字节数，包括内联值和未跟随的链接目标编码为 UTF-8 后的长度。跨包读取取沿途读取器设置的最小值，直接读取子包仍用它自己的上限。外部解析器的返回值也会检查，解析器自身应限制下载量。
 
 ## 本地工作文件与整理
 

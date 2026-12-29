@@ -8,16 +8,13 @@ import secrets
 import threading
 import time
 from collections import OrderedDict
-from http.client import IncompleteRead
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.error import HTTPError
-from urllib.parse import parse_qs, urlencode, urlsplit
-from urllib.request import Request, urlopen
+from urllib.parse import parse_qs, urlsplit
 
 from ._source import SourceChanged
-from .folder import Folder, VirtualArchive, _identity, _validate, _walk
-from .reader import Entry, Tree
+from .folder import Folder, VirtualArchive, _identity, _validate
+from .live import LiveReader as LiveReader
 
 _CHUNK = 1 << 20
 
@@ -211,75 +208,3 @@ class Server(ThreadingHTTPServer):
 def serve(directory, *, mode="range", host="127.0.0.1", port=0, origin=None, ttl=1800):
     """Bind to loopback by default. Use server.url and server.serve_forever()."""
     return Server(directory, mode=mode, host=host, port=port, origin=origin, ttl=ttl)
-
-
-class LiveReader(Tree):
-    """Remote tree interface with per-request revalidation and no archive offsets."""
-
-    def __init__(self, url, *, timeout=30):
-        self.timeout = timeout
-        if urlsplit(url).scheme not in ("http", "https"):
-            raise ValueError("live source must be HTTP(S)")
-        try:
-            with urlopen(url, timeout=timeout) as response:
-                info = json.load(response)
-        except HTTPError as exc:
-            exc.close()
-            if exc.code in (409, 410, 412):
-                raise SourceChanged("live directory changed or expired") from exc
-            raise
-        if info.get("version") != 1 or not re.fullmatch(r"[\w-]+", info.get("session", "")):
-            raise ValueError("not a live directory")
-        self._base = url + "/" + info["session"] + "/"
-
-    def _request(self, op, path, span=None):
-        url = self._base + op + "?" + urlencode({"path": _validate(path)})
-        req = Request(url)
-        if span is not None:
-            start, end = span
-            if not 0 <= start < end:
-                raise ValueError("invalid range")
-            req.add_header("Range", f"bytes={start}-{end - 1}")
-        try:
-            with urlopen(req, timeout=self.timeout) as response:
-                if span is not None:
-                    cr = response.headers.get("Content-Range", "")
-                    if response.status != 206 or not re.fullmatch(
-                        rf"bytes {start}-{end - 1}/\d+", cr
-                    ):
-                        raise OSError("incorrect live range response")
-                value = response.read()
-                if span is not None and len(value) != end - start:
-                    raise SourceChanged("incomplete live read")
-                return value if op == "file" else json.loads(value)
-        except IncompleteRead as exc:
-            raise SourceChanged("incomplete live read") from exc
-        except HTTPError as exc:
-            exc.close()
-            if exc.code in (409, 410, 412):
-                raise SourceChanged("live session changed or expired") from exc
-            if exc.code == 404:
-                return None
-            raise
-
-    def list_dir(self, path=""):
-        return [Entry(*e) for e in self._request("list", path) or []]
-
-    def stat(self, path):
-        return self._request("stat", path)
-
-    def read_file(self, path):
-        return self._request("file", path)
-
-    def read_range(self, path, start, end):
-        if start == end:
-            info = self.stat(path)
-            if info is None:
-                return None
-            if not 0 <= start <= info.get("original_size", -1):
-                raise ValueError("invalid range")
-            return b""
-        return self._request("file", path, (start, end))
-
-    def walk(self):
-        return _walk(self, "")

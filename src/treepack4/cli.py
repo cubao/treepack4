@@ -10,8 +10,9 @@ import sys
 from contextlib import nullcontext
 
 from .folder import pack
+from .live import LiveReader
 from .reader import Reader
-from .server import LiveReader, serve
+from .server import serve
 from .writer import checkout, edit, recover, squash
 
 

@@ -42,6 +42,7 @@ Windows 可用 `.venv\Scripts\Activate.ps1`。修改 C++ 后重新运行 `python
 | [reader.py](../src/treepack4/reader.py)、[writer.py](../src/treepack4/writer.py) | 数据源、快照选择、事务、落盘同步、恢复和按区间整理 |
 | [_codec.py](../src/treepack4/_codec.py) | 使用现有库完成 zstd 编解码、密钥派生和认证加密 |
 | [folder.py](../src/treepack4/folder.py)、[server.py](../src/treepack4/server.py) | 目录观察、虚拟字节布局和 HTTP 服务 |
+| [_source.py](../src/treepack4/_source.py)、[live.py](../src/treepack4/live.py) | 本地与远程字节源、HTTP 响应校验和 live 会话客户端 |
 | [公共类型声明](../src/treepack4/__init__.pyi)、[命令行](../src/treepack4/cli.py) | Python 和终端入口 |
 
 构建与检查的组织方式参考 notshapely 在 `ecee9db8dd49bab64f5f65b7f345147eae237065` 的 [pyproject.toml](https://github.com/cubao/notshapely/blob/ecee9db8dd49bab64f5f65b7f345147eae237065/pyproject.toml)、[提交前检查](https://github.com/cubao/notshapely/blob/ecee9db8dd49bab64f5f65b7f345147eae237065/.pre-commit-config.yaml)和 [wheel 流程](https://github.com/cubao/notshapely/blob/ecee9db8dd49bab64f5f65b7f345147eae237065/.github/workflows/wheels.yml)。

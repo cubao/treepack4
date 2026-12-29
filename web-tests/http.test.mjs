@@ -159,3 +159,58 @@ test("closing during page load does not resume a deleted C++ object", async () =
   release();
   await assert.rejects(task, /closed/);
 });
+
+test("live URLs preserve encoded parameters and count response bytes without Content-Length", async () => {
+  const session = JSON.stringify({ version: 1, session: "test_01" });
+  const responses = [session, "abc", "[]"];
+  const urls = [];
+  const fetch = async (url) => {
+    urls.push(url.href);
+    return new Response(responses.shift());
+  };
+  const r = await openLive(endpoint.replace("?", "/?") + "&x=a%20b&path=old#part", { fetch });
+  assert.equal(r.bytesRead, session.length);
+  assert.deepEqual(await r.readFile("新 +"), new TextEncoder().encode("abc"));
+  assert.deepEqual(await r.listDir(), []);
+  assert.equal(r.bytesRead, session.length + 5);
+  assert.deepEqual(urls, [
+    endpoint + "&x=a%20b&path=old",
+    "https://example.test/data/test_01/file?query=one%2Btwo&x=a%20b&path=%E6%96%B0+%2B",
+    "https://example.test/data/test_01/list?query=one%2Btwo&x=a%20b&path=",
+  ]);
+  r.close();
+});
+
+test("live clients reject partial metadata, partial downloads and invalid descriptors", async () => {
+  const info = { version: 1, session: "s" };
+  await assert.rejects(
+    openLive(endpoint, { fetch: async () => Response.json(info, { status: 206 }) }),
+    FormatError,
+  );
+  const fetch = async (url) => {
+    if (url.pathname === "/data") return Response.json(info);
+    if (url.pathname.endsWith("/stat"))
+      return Response.json({ type: "file_blob", original_size: -1 });
+    return Response.json([], { status: 206 });
+  };
+  const r = await openLive(endpoint, { fetch });
+  await assert.rejects(r.listDir(), FormatError);
+  await assert.rejects(r.readFile("a"), FormatError);
+  await assert.rejects(r.stat("a"), FormatError);
+  r.close();
+});
+
+test("a live response finishing after close cannot deliver stale bytes", async () => {
+  const { promise: reading, resolve: started } = Promise.withResolvers();
+  const fetch = async (url) => {
+    if (url.pathname === "/data") return Response.json({ version: 1, session: "s" });
+    return new Response(new ReadableStream({ pull: started }, { highWaterMark: 0 }));
+  };
+  const r = await openLive(endpoint, { fetch });
+  const task = r.readFile("late");
+  const controller = await reading;
+  r.close();
+  controller.enqueue(new Uint8Array([1]));
+  controller.close();
+  await assert.rejects(task, SourceChanged);
+});

@@ -1,13 +1,26 @@
 from __future__ import annotations
 
+import json
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
 import treepack4 as tp
+
+
+@contextmanager
+def running(handler):
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as http:
+        thread = Thread(target=http.serve_forever, args=(0.01,), daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{http.server_port}"
+        finally:
+            http.shutdown()
+            thread.join(5)
 
 
 @contextmanager
@@ -52,14 +65,8 @@ def endpoint(data, mode="normal"):
             self.end_headers()
             self.wfile.write(response)
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as http:
-        thread = Thread(target=http.serve_forever, args=(0.01,), daemon=True)
-        thread.start()
-        try:
-            yield f"http://127.0.0.1:{http.server_port}", seen
-        finally:
-            http.shutdown()
-            thread.join(5)
+    with running(Handler) as url:
+        yield url, seen
 
 
 @pytest.mark.parametrize(
@@ -110,3 +117,103 @@ def test_v4_fetches_head_and_tail_once(tmp_path):
         ]
         assert r.read_file("file") == b"payload"
         assert seen[-1][1]["Range"] == "bytes=80-86"
+
+
+@pytest.fixture
+def live():
+    seen = []
+    replies = {"live": (200, {}, {"version": 1, "session": "test_01"})}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            seen.append((self.path, self.headers))
+            action = urlsplit(self.path).path.split("/")[-1]
+            status, headers, body = replies.get(action, (404, {}, b""))
+            if not isinstance(body, bytes):
+                body = json.dumps(body).encode()
+            self.send_response(status)
+            for name, value in headers.items():
+                self.send_header(name, value)
+            if "Content-Length" not in headers:
+                self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with running(Handler) as url:
+        yield url + "/live", replies, seen
+
+
+def test_live_preserves_query_and_replaces_only_path(live):
+    url, replies, seen = live
+    client = tp.LiveReader(url + "/?token=one%2Btwo&x=a%20b&path=old#ignored")
+    name = "a + 文"
+    replies["list"] = (200, {}, [[name, "file_blob"]])
+    replies["file"] = (206, {"Content-Range": "bytes 1-2/3"}, b"bc")
+    assert client.list_dir() == [(name, "file_blob")]
+    assert client.read_range(name, 1, 3) == b"bc"
+    assert seen[2][1]["Range"] == "bytes=1-2"
+    for (address, headers), op in zip(seen[1:], ("list", "file")):
+        assert address.startswith(f"/live/test_01/{op}?token=one%2Btwo&x=a%20b&path=")
+        assert headers["Accept-Encoding"] == "identity"
+    assert parse_qs(urlsplit(seen[2][0]).query)["path"] == [name]
+    assert client.stat("missing") is None
+    replies["stat"] = (200, {}, {"type": "dir"})
+    assert client.read_range("dir", 0, 0) is None
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        (409, {}, b""),
+        (410, {}, b""),
+        (412, {}, b""),
+        (200, {"Content-Length": "9"}, b"short"),
+    ],
+)
+def test_live_stops_after_conflict_or_interruption(live, response):
+    url, replies, seen = live
+    client = tp.LiveReader(url)
+    replies["file"] = response
+    with pytest.raises(tp.SourceChanged):
+        client.read_file("changed")
+    with pytest.raises(tp.SourceChanged):
+        client.list_dir()
+    assert len(seen) == 2
+
+
+def test_live_rejects_partial_files_and_inconsistent_ranges(live):
+    url, replies, _ = live
+    client = tp.LiveReader(url)
+    replies["file"] = (206, {"Content-Range": "bytes 0-1/3"}, b"ab")
+    with pytest.raises(OSError):
+        client.read_file("data")
+    replies["file"] = (206, {"Content-Range": "bytes 0-1/1"}, b"ab")
+    with pytest.raises(OSError):
+        client.read_range("data", 0, 2)
+    replies["file"] = (200, {"Content-Encoding": "gzip"}, b"payload")
+    with pytest.raises(OSError):
+        client.read_file("data")
+    replies["file"] = (206, {"Content-Range": "bytes 0-1/3", "Content-Length": "3"}, b"ab")
+    with pytest.raises(tp.SourceChanged):
+        client.read_range("data", 0, 2)
+
+
+def test_live_validates_session_entries_and_descriptors(live):
+    url, replies, _ = live
+    client = tp.LiveReader(url)
+    for bad in (None, [], {"version": 1, "session": ".."}, {"version": True, "session": "s"}):
+        replies["live"] = (200, {}, bad)
+        with pytest.raises(tp.FormatError):
+            tp.LiveReader(url)
+    item = ["x", "file_blob"]
+    for bad in ({}, [item, item], [["x/y", "dir"]], [["x", "mount"]], ["ab"]):
+        replies["list"] = (200, {}, bad)
+        with pytest.raises(tp.FormatError):
+            client.list_dir()
+    for bad in ([], {"type": "other"}, {"type": "file_blob", "original_size": -1}):
+        replies["stat"] = (200, {}, bad)
+        with pytest.raises(tp.FormatError):
+            client.stat("x")

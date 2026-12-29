@@ -76,6 +76,12 @@ export function initialFile(entries: Entry[]) {
 }
 const resultLimit = 50;
 
+function appendSpan(spans: [number, number][], start: number, end: number) {
+  const last = spans.at(-1);
+  if (last && last[1] === start) last[1] = end;
+  else spans.push([start, end]);
+}
+
 function rank(text: string, needle: string, spans?: [number, number][]) {
   let score = -text.length / 10,
     pos = -1,
@@ -88,22 +94,30 @@ function rank(text: string, needle: string, spans?: [number, number][]) {
     if (next === 0 || "/_-.".includes(text[next - 1])) score += 8;
     if (next > slash) score += 3;
     pos = next + c.length - 1;
-    if (spans) {
-      const last = spans.at(-1);
-      if (last && last[1] === next) last[1] = pos + 1;
-      else spans.push([next, pos + 1]);
-    }
+    if (spans) appendSpan(spans, next, pos + 1);
   }
   return score;
 }
 
-/** Recompute offsets only for displayed paths. Case conversion can introduce
- * extra code units, in which case keep the original label unmarked. */
+/** Only displayed paths need offsets. Lowercasing can expand one character
+ * into several (e.g. İ), so map matches back to complete original characters. */
 export function matchRanges(path: string, query: string) {
   const text = path.toLowerCase();
   const spans: [number, number][] = [];
-  if (text.length === path.length) rank(text, query.trim().toLowerCase(), spans);
-  return spans;
+  if (!Number.isFinite(rank(text, query.trim().toLowerCase(), spans))) return [];
+  if (text.length === path.length) return spans;
+  const original: [number, number][] = [];
+  let offset = 0,
+    lower = 0,
+    i = 0;
+  for (const char of path) {
+    if (i === spans.length) break;
+    lower += char.toLowerCase().length;
+    if (spans[i][0] < lower) appendSpan(original, offset, offset + char.length);
+    while (i < spans.length && spans[i][1] <= lower) i++;
+    offset += char.length;
+  }
+  return original;
 }
 
 type Match = { path: string; score: number };

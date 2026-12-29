@@ -296,7 +296,7 @@ def tree_navigation(page):
             async stat() { return {type:"symlink",target:"note.txt"} },
             async walk() {
                 if (++window.walks === 1) throw new Error("Walk interrupted");
-                return files;
+                return [...files, {name:"İş/📁.md",type:"symlink"}];
             },
         };
         await view.open(source, {path:"", name:"Tree navigation"});
@@ -361,7 +361,10 @@ def tree_navigation(page):
     finder.press("Escape")
     expect(finder).to_have_count(0)
     button(page, "Find a file").click()
-    expect(page.locator(".match-count")).to_have_text("50 of 10,000 files")
+    expect(page.locator(".match-count")).to_have_text("50 of 10,001 files")
+    finder.fill("i📁md")
+    expect(page.locator(".match mark")).to_have_text(["📁", "md", "İ"])
+    expect(page.locator(".match strong")).to_have_text("📁.md")
     finder.press("Escape")
     assert page.evaluate("window.walks") == 2
     print("Browser: finder retries, result limit, keyboard cycling and cache passed")

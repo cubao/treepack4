@@ -256,7 +256,15 @@ test("path search counts all hits, keeps a bounded stable ranking and handles Un
     [0, 4],
     [5, 6],
   ]);
-  assert.deepEqual(matchRanges("İ.md", "md"), []);
+  assert.deepEqual(matchRanges("İ.md", "md"), [[2, 4]]);
+  assert.deepEqual(matchRanges("İ.md", "\u0307"), [[0, 1]]);
+  assert.deepEqual(matchRanges("İ/📁.MD", "i📁md"), [
+    [0, 1],
+    [2, 4],
+    [5, 7],
+  ]);
+  assert.deepEqual(matchRanges("aİİ.📁", "ii"), [[1, 3]]);
+  assert.deepEqual(matchRanges("İ.md", "ix"), []);
 });
 
 test("an empty or unsupported address cannot be opened from the finder", () => {

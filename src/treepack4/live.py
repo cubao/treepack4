@@ -60,12 +60,12 @@ class LiveReader(Tree):
             self._failed = True
             raise
         except HTTPError as exc:
-            if exc.code == 404:
-                return None
-            raise
+            if exc.code != 404:
+                raise
+            data = None
         if self._failed:
             raise SourceChanged("live session invalidated, reopen the directory")
-        if op == "file":
+        if data is None or op == "file":
             return data
         value = json.loads(data)
         if value is None:

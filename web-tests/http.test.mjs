@@ -268,3 +268,18 @@ test("a live response finishing after close cannot deliver stale bytes", async (
   controller.close();
   await assert.rejects(task, SourceChanged);
 });
+
+test("late 404s cannot turn an invalidated live session into a missing file", async () => {
+  const late = Promise.withResolvers();
+  const fetch = async (url) => {
+    if (url.pathname === "/data") return Response.json({ version: 1, session: "s" });
+    if (url.pathname.endsWith("/list")) return new Response(null, { status: 410 });
+    await late.promise;
+    return new Response(null, { status: 404 });
+  };
+  const r = await openLive(endpoint, { fetch });
+  const pending = [r.stat("file"), r.readFile("file"), r.readRange("file", 1, 2)];
+  await assert.rejects(r.listDir(), SourceChanged);
+  late.resolve();
+  await Promise.all(pending.map((task) => assert.rejects(task, SourceChanged)));
+});

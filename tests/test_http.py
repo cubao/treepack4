@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Thread
+from threading import Event, Thread
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -132,6 +133,8 @@ def live():
             seen.append((self.path, self.headers))
             action = urlsplit(self.path).path.split("/")[-1]
             status, headers, body = replies.get(action, (404, {}, b""))
+            if callable(body):
+                body = body()
             if not isinstance(body, bytes):
                 body = json.dumps(body).encode()
             self.send_response(status)
@@ -210,6 +213,30 @@ def test_live_limits_bodies_with_or_without_length(live, headers, monkeypatch):
         client.list_dir()
     with pytest.raises(tp.FormatError, match="limit"):
         tp.LiveReader(url)
+
+
+def test_live_late_missing_file_does_not_mask_invalidation(live):
+    url, replies, _ = live
+    client = tp.LiveReader(url)
+    started, release = Event(), Event()
+
+    def delayed():
+        started.set()
+        assert release.wait(5)
+        return b""
+
+    replies["stat"] = (404, {}, delayed)
+    replies["list"] = (409, {}, b"")
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        missing = pool.submit(client.stat, "missing")
+        try:
+            assert started.wait(5)
+            with pytest.raises(tp.SourceChanged):
+                client.list_dir()
+        finally:
+            release.set()
+        with pytest.raises(tp.SourceChanged):
+            missing.result(timeout=5)
 
 
 def test_live_rejects_partial_files_and_inconsistent_ranges(live):

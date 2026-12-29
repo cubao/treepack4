@@ -85,6 +85,7 @@ export class LiveReader implements Tree {
       return data;
     } catch (e) {
       if (e instanceof SourceChanged) this.close();
+      else if (this.closed) throw new SourceChanged("Session closed");
       throw e;
     }
   }

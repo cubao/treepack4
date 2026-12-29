@@ -41,6 +41,13 @@ with Reader("release.treepack") as r:
 
 `checkout` 也可以直接从旧版包生成 v4 工作文件。所有新建和导出操作都要求目标路径不存在。工作文件可能仍含旧内容，**对外分享整理后的归档**。默认整理会重建索引并原样搬运可达文件块，包括已有压缩帧和 v4 密文。显式指定 `squash(..., level=9)` 才会逐文件重压。
 
+用当前源码安装的命令行工具，可以把目录清单交给脚本处理，也可以只取文件开头的四个字节。第二条命令输出 `done`，不包含末尾的换行符。
+
+```sh
+treepack4 ls release.treepack notes --json
+treepack4 cat release.treepack notes/result.txt --range 0:4
+```
+
 加密写出使用 `treepack4 pack --encrypt` 或 `create(..., passcode=...)`。一份文档共用一个口令和加密上下文。导出加密 v3 时会重新封装文件块，并复用已有压缩帧。
 
 ### 直接浏览未打包的目录
@@ -68,10 +75,12 @@ await viewer.ready;
 
 为容器设置高度，例如 `80vh`。从源码试用可运行 `make viewer-dev`。首次构建准备、可选的 Geobuf 解码器和本地 npm 安装见[浏览器使用指南](docs/web.md)。
 
+按 **Ctrl/Cmd+K** 搜索完整路径，方向键选择，回车打开。首次搜索会遍历目录。单包查看时，超过 32 MiB 的包内未压缩明文文件和 live 文件默认[按页查看字节](docs/web.md#分页查看大文件)，可跳到任意页，每页最多读取 4 KiB 文件内容。
+
 ## 文档和验证
 
 - [使用指南](docs/usage.md)介绍 Python API、CLI、加密、冲突检查、引用解析和异常恢复。
 - [v4 文件规范](docs/spec/v4.md)、[两次提交的字节样例](docs/spec/vector.md)和[目录服务协议](docs/spec/serve.md)给出其他语言实现所需的布局和请求约定。
-- [验证记录](docs/verification.md)列出外部数据覆盖、旧版黑盒对照、浏览器验证和 93,041 个文件的增量开销。
+- [验证记录](docs/verification.md)列出旧版黑盒对照、浏览器验证和 93,041 个文件的增量开销。另有[无需外部数据的复测步骤](docs/verification.md#合成输入回归)。
 - [构建、测试与发布](docs/development.md)说明本地测试、CI、源码包、wheel、PyPI 与 npm 发布流程。
 - [文档索引](docs/README.md)区分兼容性行为、评审设计和调研资料。项目遵循[独立实现约定](AGENTS.md)，构建和常规测试不依赖相邻仓库或私有数据。

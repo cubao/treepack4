@@ -54,6 +54,12 @@ import { directoryEntries, FileTree } from "./tree.js";
 import { preview } from "./preview.js";
 import { notes, review } from "./notes.js";
 
+interface OpenBehavior {
+  method?: "push" | "replace";
+  retain?: boolean;
+  after?: (tree: FileTree) => void;
+}
+
 const noop = () => {};
 const isInput = (item: EventTarget | undefined) =>
   item instanceof HTMLElement &&
@@ -154,7 +160,7 @@ export class Viewer {
         args,
         right,
         state?.right ? { live: state.rightLive } : opts.right,
-        "replace",
+        { method: "replace" },
       );
     } else {
       this.welcome();
@@ -389,7 +395,13 @@ export class Viewer {
       !!state.live !== !!this.current?.live ||
       !!state.rightLive !== !!this.other?.live
     ) {
-      return this.load(source, state, state.right, { live: state.rightLive }, "replace");
+      return this.load(
+        source,
+        state,
+        state.right,
+        { live: state.rightLive },
+        { method: "replace" },
+      );
     }
     await this.navigate(state.path ?? "", { ...state, expanded: state.expanded ?? [] }, "replace");
   }
@@ -482,16 +494,40 @@ export class Viewer {
       comparing && this.current ? this.compare(source, settings) : this.open(source, settings)
     ).catch(noop);
   }
-  private find() {
+  private get canReopen() {
+    return !!(address(this.current?.source) || address(this.other?.source));
+  }
+  private reopen(after?: (tree: FileTree) => void) {
+    const a = this.current,
+      b = this.other;
+    if (!a || !this.tree) return;
+    void this.load(
+      a.source,
+      {
+        name: a.name,
+        live: a.live,
+        path: this.path,
+        expanded: [...this.tree.expanded],
+        preview: this.panel !== "source",
+        anchor: this.anchor,
+        highlight: this.highlight,
+      },
+      b?.source,
+      { name: b?.name, live: b?.live },
+      { method: "replace", after },
+    ).catch(noop);
+  }
+  private find(query = "") {
     const tree = this.tree;
     if (!tree) return;
-    search(
-      this.root,
-      () => tree.paths(),
-      (path) => this.goto(path),
-      (url) => this.userLoad(url, {}),
-      () => this.ask(),
-    );
+    search(this.root, {
+      query,
+      files: () => tree.paths(),
+      choose: (path) => this.goto(path),
+      load: (url) => this.userLoad(url, {}),
+      history: () => this.ask(),
+      reopen: this.canReopen ? (value) => this.reopen(() => this.find(value)) : undefined,
+    });
   }
   async open(source: ViewerSource, options: LoadOptions = {}) {
     await this.load(source, options);
@@ -504,8 +540,7 @@ export class Viewer {
       { name, live, path: this.path, expanded: [...(this.tree?.expanded ?? [])] },
       right,
       options,
-      "push",
-      true,
+      { retain: true },
     );
   }
   async closeComparison() {
@@ -516,8 +551,7 @@ export class Viewer {
       { name, live, path: this.path, expanded: [...(this.tree?.expanded ?? [])] },
       undefined,
       {},
-      "push",
-      true,
+      { retain: true },
     );
   }
   async select(path: string, opts: Pick<LoadOptions, "preview" | "anchor" | "highlight"> = {}) {
@@ -564,8 +598,7 @@ export class Viewer {
     settings: LoadOptions,
     right?: ViewerSource,
     other: LoadOptions = {},
-    method: "replace" | "push" = "push",
-    retain = false,
+    { method = "push", retain = false, after }: OpenBehavior = {},
   ) {
     if (!this.lifetime.active) throw new Error("Viewer destroyed.");
     this.cancelOpening();
@@ -602,8 +635,7 @@ export class Viewer {
             { ...settings, passcode: undefined },
             right,
             { ...other, passcode: undefined },
-            method,
-            retain,
+            { method, retain: retain && !(error instanceof SourceChanged), after },
           ).catch(noop);
         },
         this.current ? () => void this.resume().catch(noop) : undefined,
@@ -625,6 +657,7 @@ export class Viewer {
       entries,
       (path) => this.goto(path),
       () => this.refresh(),
+      this.canReopen ? (path) => this.reopen((tree) => tree.focusPath(path)) : undefined,
     );
     this.refresh(false);
     let path = settings.path === undefined ? initialFile(entries) : cleanPath(settings.path);
@@ -634,7 +667,14 @@ export class Viewer {
       { source: a.source, name: a.name, path, live: a.live },
       ...this.history.filter((entry) => entry.source !== a.source),
     ].slice(0, 12);
-    await this.navigate(path, settings, method);
+    const navigation = this.navigate(path, settings, method);
+    const revision = this.revision;
+    try {
+      await navigation;
+    } finally {
+      // A refreshed root can be searchable even if the old selection disappeared.
+      if (revision === this.revision) after?.(this.tree);
+    }
   }
   private fail(error: unknown, retry: () => void, back?: () => void) {
     this.content.replaceChildren(
@@ -699,8 +739,7 @@ export class Viewer {
                 { name: b.name, live: b.live, path, expanded: [...tree.expanded] },
                 a.source,
                 { name: a.name, live: a.live },
-                "push",
-                true,
+                { retain: true },
               ).catch(noop);
             },
             close: () => {
@@ -736,24 +775,16 @@ export class Viewer {
     }
   }
   private readError(error: unknown) {
-    const archive = this.current!,
-      tree = this.tree!,
-      path = this.path;
+    const path = this.path;
     if (error instanceof SourceChanged) {
+      this.tree?.invalidate(error);
       this.display.dispose();
       this.selection = new FileSelection(path);
       this.toolbar();
     }
     this.fail(error, () => {
-      if (error instanceof SourceChanged && address(archive.source)) {
-        void this.load(
-          archive.source,
-          { name: archive.name, live: archive.live, path, expanded: [...tree.expanded] },
-          undefined,
-          {},
-          "replace",
-        ).catch(noop);
-      } else this.goto(path);
+      if (error instanceof SourceChanged && this.canReopen) this.reopen();
+      else this.goto(path);
     });
   }
   private async loadFull(save: boolean) {

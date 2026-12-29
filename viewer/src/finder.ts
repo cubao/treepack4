@@ -1,3 +1,4 @@
+import { SourceChanged } from "@cubao/treepack4";
 import { Search } from "lucide";
 import { button, dialog, el, icon, message, notice } from "./dom.js";
 import { fileIcon } from "./icons.js";
@@ -26,16 +27,21 @@ function pathLabel(path: string, query: string) {
   ];
 }
 
-export function search(
-  root: HTMLElement,
-  files: () => Promise<string[]>,
-  choose: (path: string) => void,
-  load: (url: string) => void,
-  history: () => void,
-) {
+interface SearchOptions {
+  files: () => Promise<string[]>;
+  choose: (path: string) => void;
+  load: (url: string) => void;
+  history: () => void;
+  reopen?: (query: string) => void;
+  query: string;
+}
+
+export function search(root: HTMLElement, options: SearchOptions) {
+  const { files, choose, load, history, reopen } = options;
   const { inner, modal } = dialog(root, "Find a file", "finder");
   const input = el("input");
   input.type = "search";
+  input.value = options.query;
   input.placeholder = "Search names and paths…";
   input.setAttribute("role", "combobox");
   input.setAttribute("aria-label", "Search paths");
@@ -62,7 +68,7 @@ export function search(
     ),
   );
   let all: string[] | undefined;
-  let failure: string | undefined;
+  let failure: { text: string; retry: () => void } | undefined;
   let results: HTMLButtonElement[] = [];
   let index = 0;
   function focus(n: number) {
@@ -75,21 +81,21 @@ export function search(
     input.setAttribute("aria-activedescendant", row.id);
     row.scrollIntoView({ block: "nearest" });
   }
-  function hint(text: string, retry = false) {
+  function hint(text: string, retry?: () => void) {
     results = [];
     total.textContent = "";
     list.replaceChildren();
     list.hidden = true;
     input.setAttribute("aria-expanded", "false");
     input.removeAttribute("aria-activedescendant");
-    status.replaceChildren(notice(text, retry && button("Retry", null, read, "subtle")));
+    status.replaceChildren(notice(text, retry && button("Retry", null, retry, "subtle")));
   }
   function update() {
     if (!modal.open) return;
     const query = input.value.trim();
     if (query === "?") return hint("Enter to open recent archives");
     if (query.startsWith(">")) return hint("Enter to open this address");
-    if (failure) return hint(failure, true);
+    if (failure) return hint(failure.text, failure.retry);
     if (!all) return hint("Reading directories…");
     if (!all.length) return hint("This archive has no searchable files.");
     const { paths, count } = fuzzy(all, query);
@@ -128,7 +134,16 @@ export function search(
     try {
       all = await files();
     } catch (error) {
-      failure = message(error);
+      failure = {
+        text: message(error),
+        retry:
+          error instanceof SourceChanged && reopen
+            ? () => {
+                modal.close();
+                reopen(input.value);
+              }
+            : read,
+      };
     }
     update();
   }

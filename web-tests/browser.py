@@ -3,6 +3,7 @@
 import argparse
 import filecmp
 import os
+import re
 import struct
 import tempfile
 from contextlib import ExitStack, contextmanager
@@ -441,7 +442,7 @@ def byte_pages(page, live, folder):
         expect(button(page, "Bytes")).to_have_count(0)
         expect(button(page, "Download file")).to_have_count(0)
         button(page, "Retry").click()
-        expect(page.locator(".view-lines")).to_contain_text("New")
+        expect(hex_view).to_contain_text("00000000    4e 65 77")
 
 
 def remote(page, root, endpoint, live, folder, requests):
@@ -500,6 +501,53 @@ def remote(page, root, endpoint, live, folder, requests):
     print(
         "Browser:", "live" if live else "range", "files, subresources, sandbox and downloads passed"
     )
+
+
+def renew_live(page, folder, endpoint):
+    # Revisiting the listed root during the first walk discovers the change.
+    file = folder / "empty.txt"
+    file.write_bytes(b"Updated in finder")
+    page.keyboard.press("Control+k")
+    finder = page.get_by_role("combobox", name="Search paths")
+    finder.fill("empty")
+    expect(page.locator(".search-message")).to_contain_text("changed")
+    button(page, "Retry").click()
+    expect(finder).to_have_value("empty")
+    expect(page.get_by_role("option", name="empty.txt")).to_be_visible()
+    finder.press("Enter")
+    expect(page.locator(".view-lines")).to_contain_text("Updated in finder")
+
+    # The walk also pinned the files in this unopened directory.
+    (folder / "extra" / "large.bin").write_bytes(b"New bytes")
+    extra = entry(page, "extra")
+    extra.click()
+    expect(extra).to_contain_text("Retry")
+    page.get_by_role("tree", name="Files").press("Enter")
+    expect(entry(page, "extra/large.bin")).to_be_visible()
+    expect(extra).to_have_class(re.compile(r"\bfocused\b"))
+    expect(page.locator(".view-lines")).to_contain_text("Updated in finder")
+
+    page.evaluate(
+        """url => document.querySelector('treepack-viewer').viewer.compare(url, {live:true})""",
+        endpoint,
+    )
+    expect(page.locator(".compare-bar")).to_contain_text("Identical")
+    file.write_bytes(b"New content for both sides")
+    entry(page, "empty.txt").click()
+    expect(page.locator(".notice")).to_contain_text("changed")
+    button(page, "Retry").click()
+    expect(page.locator(".compare-bar")).to_contain_text("Identical")
+    button(page, "Close comparison").click()
+    expect(page.locator(".view-lines")).to_contain_text("New content for both sides")
+    file.unlink()
+    page.keyboard.press("Control+k")
+    finder.fill("survey")
+    button(page.locator("dialog"), "Retry").click()
+    expect(finder).to_have_value("survey")
+    expect(page.get_by_role("option", name="survey.bin")).to_be_visible()
+    finder.press("Enter")
+    expect(entry(page, "survey.bin")).to_have_attribute("aria-selected", "true")
+    print("Browser: live retries renew the finder, directory and comparison")
 
 
 def compare_and_review(page, folder):
@@ -587,6 +635,7 @@ def main():
         for endpoint, is_live in [(normal.url, False), (live.url, True)]:
             page.goto("about:blank")
             remote(page, root, endpoint, is_live, folder, requests)
+        renew_live(page, folder, live.url)
         compare_and_review(page, folder)
         assert not errors, errors
         print("Browser: no page errors")

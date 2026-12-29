@@ -7,7 +7,7 @@ import {
   SkipForward,
   X,
 } from "lucide";
-import { directory, type Descriptor, type Entry, type Tree } from "@cubao/treepack4";
+import { directory, SourceChanged, type Descriptor, type Entry, type Tree } from "@cubao/treepack4";
 import { decoded, isText, mediaType } from "./data.js";
 import { basename, pretty, size, sortEntries } from "./paths.js";
 import { button, download, el, message, notice, options, type Scope } from "./dom.js";
@@ -168,6 +168,7 @@ async function side(tree: Tree, name: string, path: string): Promise<Side> {
     if (!data) throw new Error("File data unavailable");
     return { name, entry, data };
   } catch (e) {
+    if (e instanceof SourceChanged) throw e;
     return { name, entry: null, data: null, error: message(e) };
   }
 }

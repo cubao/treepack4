@@ -1,4 +1,4 @@
-import { directory, type Tree } from "@cubao/treepack4";
+import { directory, SourceChanged, type Tree } from "@cubao/treepack4";
 import { ChevronRight } from "lucide";
 import { el, icon, message } from "./dom.js";
 import { fileIcon } from "./icons.js";
@@ -41,6 +41,7 @@ export class FileTree {
   private positions = new Map<string, number>();
   private current = "";
   private files?: Promise<string[]>;
+  private expired?: SourceChanged;
   private viewport: TreeViewport;
   readonly expanded = new Set<string>();
   constructor(
@@ -50,6 +51,7 @@ export class FileTree {
     root: Pair[],
     private choose: (path: string) => void,
     private changed: () => void,
+    private reopen?: (path: string) => void,
   ) {
     host.setAttribute("role", "tree");
     host.setAttribute("aria-label", "Files");
@@ -65,9 +67,20 @@ export class FileTree {
     this.viewport.dispose();
     this.host.onkeydown = null;
   }
+  invalidate(error: SourceChanged) {
+    this.expired = error;
+    this.files = undefined;
+  }
+  focusPath(key: string) {
+    if (!this.active) return;
+    this.focus = this.positions.get(key) ?? this.focus;
+    this.host.focus({ preventScroll: true });
+    this.paint(true);
+  }
   /** Search is the only operation that needs a complete path list. Keep it
    * scoped to this exact archive pair and allow failed walks to be retried. */
   paths() {
+    if (this.expired) return Promise.reject<string[]>(this.expired);
     if (this.files) return this.files;
     const collect = async (tree: Tree) => {
       const names: string[] = [];
@@ -84,7 +97,8 @@ export class FileTree {
         })
       : left;
     this.files = pending;
-    void pending.catch(() => {
+    void pending.catch((error) => {
+      if (error instanceof SourceChanged) this.invalidate(error);
       this.files = undefined;
     });
     return pending;
@@ -100,6 +114,7 @@ export class FileTree {
       this.failures.delete(path);
       return entries;
     } catch (error) {
+      if (error instanceof SourceChanged) this.invalidate(error);
       this.failures.set(path, message(error));
       throw error;
     } finally {
@@ -166,6 +181,10 @@ export class FileTree {
     if (close || (this.expanded.has(key) && !this.failures.has(key))) this.expanded.delete(key);
     else {
       this.expanded.add(key);
+      if (this.expired && this.reopen) {
+        this.reopen(key);
+        return;
+      }
       if (!this.children.has(key) || this.a.version === "live" || this.b?.version === "live") {
         this.failures.delete(key);
         const task = this.load(key, entry);

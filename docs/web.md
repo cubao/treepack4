@@ -44,7 +44,7 @@ make viewer-dev NOTSHAPELY_TARBALL=build/local-deps/cubao-notshapely-0.6.3.tgz
 .venv/bin/treepack4 serve ./project --mode live --origin http://127.0.0.1:8080
 ```
 
-复制命令输出的完整 URL，点 **Open**。Range 模式直接打开，live 模式勾选 **Live directory**。后者按层访问，重新查看已观察的文件时会验证其身份与时间。发生变化会提示会话失效，点 **Retry** 可取得新会话。首次打开全局搜索会遍历子目录。两种服务的边界见[协议](spec/serve.md)。
+复制命令输出的完整 URL，点 **Open**。Range 模式直接打开，live 模式勾选 **Live directory**。后者按层访问，重新查看已观察的文件时会验证其身份与时间。发生变化会提示会话失效，点 **Retry** 可取得新会话。查看器会尝试恢复搜索词、已展开的目录和对比双方。首次打开全局搜索会遍历子目录。使用宿主直接传入的 `Tree` 时，需要宿主提供新的读取器。两种服务的边界见[协议](spec/serve.md)。
 
 链接可能包含访问凭据。独立演示页会把 URL 放入浏览器片段，分享前要检查链接。嵌入其他网站时默认关闭地址同步，敏感数据源应保留这个默认值。
 

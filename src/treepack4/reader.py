@@ -502,37 +502,38 @@ class Reader(Tree):
         ):
             raise IntegrityError("legacy archive length mismatch")
         self.clear_cache()
-        with self._pages.scan():
-            blocks = self._index.blocks()
         limit = 1 << 20
-        i = 0
-        while i < len(blocks):
-            start, end, compressed, _, digest = blocks[i]
+        window_start = -1
+        window = memoryview(b"")
+
+        def verify_batch(start, end, blocks):
+            nonlocal window_start, window
             if end - start > limit:
+                # A large extent is delivered on its own. Only encoded content
+                # needs a complete buffer for decoding or authentication.
+                _, _, compressed, _, digest = blocks[0]
                 if decode and (self._crypto.info or compressed):
-                    self._file(blocks[i])
-                else:
-                    sha = hashlib.sha256() if digest else None
-                    for offset in range(start, end, limit):
-                        chunk = self._source.read(self._base + offset, min(end - offset, limit))
-                        if sha:
-                            sha.update(chunk)
-                    if sha and sha.digest() != digest:
-                        raise IntegrityError("stored SHA-256 mismatch")
-                i += 1
-                continue
-            # Coalesce adjacent live bytes, still authenticating each file.
-            j = i + 1
-            while j < len(blocks) and blocks[j][0] == end and blocks[j][1] - start <= limit:
-                end = blocks[j][1]
-                j += 1
-            window = memoryview(self._source.read(self._base + start, end - start))
-            for pos in range(i, j):
-                left, right, compressed, _, digest = blocks[pos]
+                    self._file(blocks[0])
+                    return
+                sha = hashlib.sha256() if digest else None
+                for offset in range(start, end, limit):
+                    chunk = self._source.read(self._base + offset, min(end - offset, limit))
+                    if sha:
+                        sha.update(chunk)
+                if sha and sha.digest() != digest:
+                    raise IntegrityError("stored SHA-256 mismatch")
+                return
+            # Several batches of tiny files may share one physical read.
+            if window_start != start or len(window) != end - start:
+                window = memoryview(self._source.read(self._base + start, end - start))
+                window_start = start
+            for block in blocks:
+                left, right, compressed, _, digest = block
                 data = window[left - start : right - start]
                 if decode and (self._crypto.info or compressed):
-                    self._file(blocks[pos], data)
+                    self._file(block, data)
                 elif digest:
                     check_sha(data, digest)
-            i = j
-        return len(blocks)
+
+        with self._pages.scan():
+            return self._index.scan(limit, verify_batch)

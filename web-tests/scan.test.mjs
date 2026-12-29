@@ -63,6 +63,22 @@ test("a working edit decodes pages on first access and refuses a damaged touched
   await assert.rejects(squash(bad), IntegrityError);
 });
 
+test("empty files at the same offsets as later payloads do not split a read", async () => {
+  const w = await create();
+  for (let i = 0; i < 300; ++i) {
+    w.put("z" + i, "").put("a" + i, "x");
+  }
+  const { source, ranges } = observed(w.finish());
+  const r = await open(source);
+  assert.equal(await r.verify(), 600);
+  assert.deepEqual(
+    ranges.filter(([s]) => s >= 80 && s < 380),
+    [[80, 300]],
+  );
+  assert.equal(await r.readText("z299"), "");
+  r.close();
+});
+
 test("empty trees, repeated empty extents, forced compression, and streaming stored copies", async () => {
   const w = await create();
   const empty = await open(await squash(w.finish()));

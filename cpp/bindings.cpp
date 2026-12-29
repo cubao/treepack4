@@ -162,19 +162,33 @@ nb::object content(const Index& index, View path) {
     return file_info(node);
 }
 
-nb::list blocks(const Index& index) {
-    std::vector<const Node*> ordered;
-    index.visit("", true, [&](const Entry& e) {
-        if (e.node.kind == Kind::File)
-            ordered.push_back(&e.node);
+size_t scan(const Index& index, Size limit, nb::callable verify) {
+    size_t count = 0;
+    index.visit_blocks([&](const Blocks& blocks) {
+        count = blocks.size();
+        for (size_t i = 0; i < count;) {
+            auto start = blocks[i]->start, end = blocks[i]->end;
+            auto stop = i + 1;
+            if (end - start <= limit) {
+                // Adjacent or overlapping extents have no gap to skip. Even
+                // shared extents are verified separately for each descriptor.
+                while (stop < count && blocks[stop]->start <= end &&
+                       blocks[stop]->end - start <= limit) {
+                    end = std::max(end, blocks[stop]->end);
+                    ++stop;
+                }
+            }
+            // Bound Python object allocation independently of the I/O window.
+            while (i < stop) {
+                nb::list batch;
+                auto next = std::min(i + 8192, stop);
+                for (; i < next; ++i)
+                    batch.append(file_info(blocks[i]));
+                verify(start, end, batch);
+            }
+        }
     });
-    auto order = [](const Node* a, const Node* b) { return a->start < b->start; };
-    if (!std::is_sorted(ordered.begin(), ordered.end(), order))
-        std::sort(ordered.begin(), ordered.end(), order);
-    nb::list result;
-    for (auto node : ordered)
-        result.append(file_info(node));
-    return result;
+    return count;
 }
 
 nb::list files(const Index& index) {
@@ -283,7 +297,7 @@ NB_MODULE(_core, m) {
         .def("content", &content)
         .def("repack", &repack)
         .def("files", &files)
-        .def("blocks", &blocks)
+        .def("scan", &scan)
         .def("resolve_tree", &resolve_tree)
         .def("put_blob", &put_blob, nb::arg(), nb::arg(), nb::arg(), nb::arg(), nb::arg(),
              nb::arg(), nb::arg().none())

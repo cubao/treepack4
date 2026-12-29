@@ -32,6 +32,17 @@ auto& select(T& dir, View key) {
     require(it != dir.children.begin(), "missing initial page bound");
     return std::prev(it)->second;
 }
+
+template <typename T>
+void order_blocks(std::vector<T*>& blocks) {
+    // Empty files share their start with the next payload. Put them first
+    // so they never break a contiguous read, regardless of path order.
+    auto order = [](const Node* a, const Node* b) {
+        return a->start == b->start ? a->end < b->end : a->start < b->start;
+    };
+    if (!std::is_sorted(blocks.begin(), blocks.end(), order))
+        std::sort(blocks.begin(), blocks.end(), order);
+}
 } // namespace
 
 const char* label(Kind kind) {
@@ -270,6 +281,18 @@ void Index::visit(View path, bool recursive, const Visit& emit) const {
     Size count = 0;
     traverse(*node, prefix, recursive, 0, 0, "", "", count, emit);
 }
+
+void Index::visit_blocks(const VisitBlocks& emit) const {
+    Borrow borrow(active_);
+    Blocks blocks;
+    visit("", true, [&](const Entry& e) {
+        if (e.node.kind == Kind::File)
+            blocks.push_back(&e.node);
+    });
+    order_blocks(blocks);
+    emit(blocks);
+}
+
 void Index::set_meta(Json meta) {
     check_idle();
     if (!meta.is_object())
@@ -390,11 +413,7 @@ void Index::repack(Index& dest, const Copy& transfer, const MissingSize& missing
         }
         blocks.push_back(&n);
     });
-    auto order = [](const Node* a, const Node* b) {
-        return a->start == b->start ? a->end < b->end : a->start < b->start;
-    };
-    if (!std::is_sorted(blocks.begin(), blocks.end(), order))
-        std::sort(blocks.begin(), blocks.end(), order);
+    order_blocks(blocks);
     std::vector<Node*> batch;
     Size pos = header_size;
     for (size_t i = 0; i < blocks.size();) {

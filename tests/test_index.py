@@ -215,6 +215,47 @@ def test_verify_groups_adjacent_files_but_skips_deleted_data(tmp_path):
         r.verify()
 
 
+def test_verify_batches_share_one_read_across_empty_files_and_aliases(tmp_path):
+    path = tmp_path / "many"
+    count = 5000
+    with tp.create(path) as writer:
+        for i in range(count):
+            # Path order differs from physical order. Each pair starts at
+            # the same offset, and there are more entries than one batch.
+            writer.put(f"z{i:04}", b"")
+            writer.put(f"a{i:04}", bytes([i % 256]))
+        writer._index.put("alias", writer._index.lookup("a3000"))
+    raw = path.read_bytes()
+    calls = []
+
+    def read_at(start, size):
+        if 80 <= start < 80 + count:
+            calls.append((start, size))
+            with pytest.raises(RuntimeError, match="index is in use"):
+                reader.clear_cache()
+        return raw[start : start + size]
+
+    with tp.Reader(read_at, size=len(raw)) as reader:
+        assert reader.verify() == 2 * count + 1
+        assert calls == [(80, count)]
+        reader.clear_cache()
+        assert reader.read_file("z4999") == b""
+
+
+def test_verify_checks_each_digest_for_shared_bytes(tmp_path):
+    path = tmp_path / "mismatch"
+    with tp.create(path) as writer:
+        writer.put("a", b"shared")
+        alias = writer._index.lookup("a")
+        alias["stored_sha256"] = "00" * 32
+        writer._index.put("b", alias)
+    with tp.Reader(path) as reader:
+        for decode in (True, False):
+            with pytest.raises(tp.IntegrityError):
+                reader.verify(decode=decode)
+            assert reader.read_file("a") == b"shared"
+
+
 def test_encrypted_pages_relocated_and_edited(tmp_path):
     work, out = tmp_path / "work", tmp_path / "out"
     password = "example"

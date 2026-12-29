@@ -117,17 +117,7 @@ class Archive {
 
     // A flat plan avoids one JS object, path string and attribute map per
     // file. Both typed arrays are owned copies and survive WASM memory growth.
-    val blocks() {
-        std::vector<const Node*> ordered;
-        index->visit("", true, [&](const Entry& e) {
-            if (e.node.kind == Kind::File)
-                ordered.push_back(&e.node);
-        });
-        auto order = [](const Node* a, const Node* b) {
-            return a->start == b->start ? a->end < b->end : a->start < b->start;
-        };
-        if (!std::is_sorted(ordered.begin(), ordered.end(), order))
-            std::sort(ordered.begin(), ordered.end(), order);
+    static val blocks(const Blocks& ordered) {
         std::vector<double> fields;
         fields.reserve(4 * ordered.size());
         Bytes hashes(32 * ordered.size());
@@ -254,7 +244,8 @@ class Archive {
                 }
             }
             if (operation == "blocks") {
-                response.set("value", blocks());
+                index->visit_blocks(
+                    [&](const Blocks& ordered) { response.set("value", blocks(ordered)); });
                 return response;
             }
             if (operation == "tree") {

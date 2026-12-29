@@ -85,6 +85,8 @@ struct Entry {
     unsigned depth;
 };
 using Visit = std::function<void(const Entry&)>;
+using Blocks = std::vector<const Node*>;
+using VisitBlocks = std::function<void(const Blocks&)>;
 using Copy = std::function<void(Size, Size, const std::vector<Node*>&)>;
 using MissingSize = std::function<Size(const std::string&)>;
 
@@ -125,6 +127,8 @@ class Index {
     const Node* cached(const Node& page) const;
     const Node& supply(Size start, Size end, View digest, View raw) const;
     void visit(View path, bool recursive, const Visit& emit) const;
+    // File nodes in physical order. Borrowed pointers are valid throughout emit.
+    void visit_blocks(const VisitBlocks& emit) const;
     void put(const std::string& path, Node entry);
     void mkdir(const std::string& path);
     void erase(const std::string& path, bool recursive);

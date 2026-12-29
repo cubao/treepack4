@@ -140,11 +140,23 @@ def test_invalid_patch_reports_position_without_publishing(cli, tmp_path):
     before = path.read_bytes()
     err = cli("patch", "work", "--mkdir", "new", "--remove", "missing", exit_code=1)
     assert b"operation 2" in err and b"--remove" in err and b"missing" in err
-    for value in ("[]", "null", "{"):
+    for value in ("[]", "null", "{", r'{"x":[{"a":1,"\u0061":2}]}', '{"n":NaN}', '{"n":1e400}'):
         msg = cli("patch", "work", "--meta", value, exit_code=2)
         assert b"--meta" in msg and b"JSON" in msg
         assert b"JSON" in cli("pack", ".", "out", "--meta", value, exit_code=2)
     assert path.read_bytes() == before and not (tmp_path / "out").exists()
+
+
+def test_metadata_parser_depth_error(monkeypatch, capsys):
+    def too_deep(*args, **kwargs):
+        raise RecursionError
+
+    # The JSON decoder's recursion limit differs between Python versions.
+    monkeypatch.setattr(commands.json, "loads", too_deep)
+    with pytest.raises(SystemExit) as stopped:
+        commands.main(["patch", "unused", "--meta", '{"x":1}'])
+    assert stopped.value.code == 2
+    assert "JSON" in capsys.readouterr().err
 
 
 def test_patch_metadata_requires_unicode_text(cli, tmp_path):

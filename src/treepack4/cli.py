@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import json
+import math
 import os
 import sys
 import warnings
@@ -30,12 +31,30 @@ class _Version(argparse.Action):
 
 
 def _metadata(value):
+    def fields(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise argparse.ArgumentTypeError("duplicate key in JSON object")
+        return obj
+
+    def number(text):
+        result = float(text)
+        if not math.isfinite(result):
+            raise argparse.ArgumentTypeError("expected a finite JSON number")
+        return result
+
     try:
-        result = json.loads(value)
+        result = json.loads(
+            value, object_pairs_hook=fields, parse_float=number, parse_constant=number
+        )
     except json.JSONDecodeError as exc:
         raise argparse.ArgumentTypeError(
             f"invalid JSON at line {exc.lineno}, column {exc.colno}"
         ) from exc
+    except RecursionError as exc:
+        raise argparse.ArgumentTypeError("JSON nesting limit exceeded") from exc
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("invalid JSON number") from exc
     if not isinstance(result, dict):
         raise argparse.ArgumentTypeError("expected a JSON object")
     return result

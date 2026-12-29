@@ -132,6 +132,8 @@ treepack4 verify release.treepack
 
 `pack --work` 直接创建工作文件。`pack --encrypt` 加密写出，未设 `TREEPACK4_PASSCODE` 时提示输入。其他命令可添加 `--ask-passcode` 或从该环境变量读取。口令不作为命令行参数传入。`patch --base HASH` 要求给定的基准提交，`--recursive` 允许移除非空目录。`squash --level N` 强制重压。`info` 和 `recover` 输出 JSON，`cat` 原样写二进制标准输出。
 
+`pack --meta` 和 `patch --meta` 接受一个 JSON 对象。各层对象中的键都要唯一，浮点数必须有限。遇到重复键、`NaN` 或溢出为无穷大的数字时，命令以参数错误退出，保留原工作文件。
+
 `cat release.treepack src/a.txt --range 0:4` 取解码后的前四个字节，终点不计入结果，越界会报错。偏移按字节计算，可能截断 UTF-8 字符。普通未压缩、未加密的文件可局部读取，局部读取不校验整文件摘要。压缩或加密的文件需要完整解码再切片。HTTP 归档也可用此参数，打开时仍会预读文件尾部的索引区域。live 服务使用 `treepack4 cat --live "$URL" src/a.txt --range 0:4`。
 
 `ls` 默认每行输出类型、制表符和名称。若标准输出的编码无法表示某个名称，该名称会显示为带引号的 JSON 字符串。脚本可以用 `ls --json` 获取形如 `[{"name": "a.txt", "type": "file_blob"}]` 的数组，保留名称中的制表符和换行符，空目录返回 `[]`。

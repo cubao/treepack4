@@ -8,7 +8,7 @@ import shutil
 import stat
 import sys
 import tempfile
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from . import _core
@@ -155,22 +155,36 @@ class Writer:
             before = os.fstat(inp.fileno())
             if not stat.S_ISREG(before.st_mode):
                 raise ValueError("expected a regular file")
-            if not self._crypto.info and (
-                compress is False or (compress is None and before.st_size > 64 << 20)
-            ):
-                start = self._pos()
-                sha = hashlib.sha256()
-                while chunk := inp.read(COPY_CHUNK):
-                    self._stream.write(chunk)
-                    sha.update(chunk)
-                self._index.put_blob(
-                    path, start, self._pos(), False, before.st_size, sha.digest(), attributes
-                )
-            else:
-                self.put(path, inp.read(), compress=compress, attributes=attributes)
+
+            def read_chunks(chunk_size):
+                if chunk_size is None:
+                    yield inp.read()
+                else:
+                    yield from iter(lambda: inp.read(chunk_size), b"")
+
+            self._put_disk_file(path, before.st_size, read_chunks, compress, attributes)
             after = os.fstat(inp.fileno())
             if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
                 raise ConflictError("file changed during packing")
+
+    def _put_disk_file(self, path, size, read_chunks, compress, attributes=None):
+        """Choose the encoding here. The caller owns opening and checking the source."""
+        self._active()
+        stream = not self._crypto.info and (
+            compress is False or (compress is None and size > 64 << 20)
+        )
+        with closing(read_chunks(COPY_CHUNK if stream else None)) as chunks:
+            if not stream:
+                self.put(path, b"".join(chunks), compress=compress, attributes=attributes)
+                return
+            start = self._pos()
+            sha = hashlib.sha256()
+            for chunk in chunks:
+                self._stream.write(chunk)
+                sha.update(chunk)
+        if self._pos() - start != size:
+            raise ConflictError("file size changed during packing")
+        self._index.put_blob(path, start, start + size, False, size, sha.digest(), attributes)
 
     def mkdir(self, path):
         self._active()

@@ -210,6 +210,51 @@ def test_direct_links_and_pack(folder, tmp_path):
             client.read_file("src/a.txt")
 
 
+def test_pack_streams_from_one_handle_and_matches_put_file(folder, tmp_path, monkeypatch):
+    source = folder / "src" / "large"
+    payload = bytes(range(256)) * 8193
+    source.write_bytes(payload)
+    opened = []
+    original = os.open
+
+    def track(path, *args, **kwargs):
+        if os.path.basename(path) == source.name:
+            opened.append(path)
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", track)
+    archive = tmp_path / "archive"
+    tp.pack(folder, archive, compress=False)
+    assert len(opened) == 1
+    other = tmp_path / "other"
+    with tp.create(other) as writer:
+        writer.put_file("copy", source, compress=False, attributes={"tag": "disk"})
+    with tp.Reader(archive) as packed, tp.Reader(other) as direct:
+        assert packed.verify() == 5 and direct.verify() == 1
+        assert packed.read_file("src/zero") == b""
+        assert packed.read_stored("src/large") == direct.read_stored("copy") == payload
+        assert packed.stat("src/large")["stored_sha256"] == direct.stat("copy")["stored_sha256"]
+        assert direct.stat("copy")["tag"] == "disk"
+
+
+def test_pack_rechecks_open_handle_before_publishing(folder, tmp_path, monkeypatch):
+    source = folder / "src" / "large"
+    source.write_bytes(b"x" * (2 << 20))
+    original = source.stat()
+    real_fstat = os.fstat
+
+    def truncate_after_open(fd):
+        info = real_fstat(fd)
+        if os.path.samestat(info, original) and info.st_size == original.st_size:
+            source.write_bytes(b"x" * (1 << 20))
+        return info
+
+    monkeypatch.setattr(os, "fstat", truncate_after_open)
+    with pytest.raises(tp.SourceChanged):
+        tp.pack(folder, tmp_path / "archive", compress=False)
+    assert list(tmp_path.iterdir()) == [folder]
+
+
 @pytest.mark.skipif(os.name == "nt", reason="link creation requires Windows privileges")
 def test_link_swap_and_no_escape(folder, tmp_path):
     outside = tmp_path / "outside"

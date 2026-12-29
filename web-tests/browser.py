@@ -205,8 +205,19 @@ def tree_navigation(page):
     expect(focused).to_have_attribute("data-path", "b")
     tree.press("End")
     expect(focused).to_have_attribute("data-path", "file-9999")
+    last = focused.element_handle()
+    tree.press("ArrowUp")
+    assert last.evaluate("node => node.isConnected && !node.classList.contains('focused')")
+    tree.press("ArrowDown")
     tree.press("Enter")
     expect(entry(page, "file-9999")).to_have_attribute("aria-selected", "true")
+    assert last.evaluate(
+        "node => node.isConnected && node.getAttribute('aria-selected') === 'true'"
+    )
+    tree.evaluate("node => { node.scrollTop -= 32; node.dispatchEvent(new Event('scroll')) }")
+    assert last.evaluate("node => node.isConnected")
+    visible = tree.get_by_role("treeitem").evaluate_all("items => items.map(i => i.dataset.path)")
+    assert visible == [f"file-{i}" for i in range(10000 - len(visible), 10000)]
     assert page.evaluate("window.lists") == ["", "a", "b", "b"]
     assert tree.get_by_role("treeitem").count() < 60
     print("Browser: focus across lazy loads, directory retry and virtual tree navigation passed")

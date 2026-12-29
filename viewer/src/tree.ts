@@ -1,9 +1,10 @@
 import { directory, type Entry, type Tree } from "@cubao/treepack4";
 import { ChevronRight } from "lucide";
-import { el, icon, message, notice } from "./dom.js";
+import { el, icon, message } from "./dom.js";
 import { fileIcon } from "./icons.js";
-import { dirname, join, parents, sortEntries } from "./paths.js";
+import { basename, dirname, join, parents, sortEntries } from "./paths.js";
 import { merged, type Pair, type Status } from "./compare.js";
+import { TreeViewport } from "./tree-viewport.js";
 
 interface Line {
   key: string;
@@ -12,7 +13,6 @@ interface Line {
   position: number;
   siblings: number;
 }
-const rowHeight = 32;
 /** Materialize only expanded directories. Virtualize even a single very wide directory. */
 export class FileTree {
   private children = new Map<string, Pair[]>();
@@ -23,9 +23,9 @@ export class FileTree {
   private focus = -1;
   private active = true;
   private epoch = 0;
-  private surface = el("div", "file-rows");
+  private positions = new Map<string, number>();
   private current = "";
-  private observer: ResizeObserver;
+  private viewport: TreeViewport;
   readonly expanded = new Set<string>();
   constructor(
     private host: HTMLElement,
@@ -37,22 +37,14 @@ export class FileTree {
     host.setAttribute("role", "tree");
     host.setAttribute("aria-label", "Files");
     host.tabIndex = 0;
-    host.onfocus = () => {
-      if (host.matches(":focus-visible")) this.scroll();
-    };
-    host.onscroll = () => this.paint();
     host.onkeydown = (event) => this.keydown(event);
-    host.replaceChildren(this.surface);
-    host.scrollTop = 0;
-    this.observer = new ResizeObserver(() => this.paint());
-    this.observer.observe(host);
+    this.viewport = new TreeViewport(host, (i) => this.row(i));
   }
   dispose() {
     this.active = false;
     this.epoch++;
-    this.observer.disconnect();
-    this.host.onscroll = this.host.onkeydown = this.host.onfocus = null;
-    this.host.removeAttribute("aria-activedescendant");
+    this.viewport.dispose();
+    this.host.onkeydown = null;
   }
   async load(path: string, parent?: Pair) {
     const prior = this.pending.get(path);
@@ -90,6 +82,12 @@ export class FileTree {
   async reveal(path: string, extra?: string[]) {
     const epoch = ++this.epoch;
     this.current = path;
+    // A file already in the expanded tree needs no directory work.
+    if (!extra && (!path || this.positions.has(path))) {
+      this.focus = this.positions.get(path) ?? this.focus;
+      this.paint(!!path);
+      return;
+    }
     const requests = new Set<string>([
       ...parents(path),
       ...(extra ?? []).flatMap((p) => [...parents(p), p]),
@@ -97,9 +95,8 @@ export class FileTree {
     if (extra) this.expanded.clear();
     for (const key of requests) {
       if (!this.active || this.epoch !== epoch) return;
-      const parent = this.children
-        .get(dirname(key))
-        ?.find((e) => join(dirname(key), e.name) === key);
+      const name = basename(key);
+      const parent = this.children.get(dirname(key))?.find((e) => e.name === name);
       if (!parent || !directory(parent.type)) continue;
       this.expanded.add(key);
       if (!this.children.has(key)) {
@@ -121,8 +118,16 @@ export class FileTree {
     this.changed();
   }
   status(path: string, value: Status) {
+    if (!this.active || this.statuses.get(path) === value) return;
     this.statuses.set(path, value);
-    this.paint();
+    this.redraw(path);
+  }
+  private redraw(path: string) {
+    const index = this.positions.get(path);
+    if (index !== undefined) {
+      this.viewport.invalidate(index);
+      this.paint();
+    }
   }
   private async toggle(line: Line, close = false) {
     const { entry, key } = line;
@@ -137,7 +142,7 @@ export class FileTree {
       if (!this.children.has(key) || this.a.version === "live" || this.b?.version === "live") {
         this.failures.delete(key);
         const task = this.load(key, entry);
-        this.flatten();
+        this.redraw(key);
         try {
           await task;
         } catch {
@@ -155,105 +160,66 @@ export class FileTree {
     // while the user was moving through other entries.
     let path = target || this.rows[this.focus]?.key;
     this.rows = [];
+    this.positions.clear();
     const walk = (path: string, level: number) => {
       const entries = this.children.get(path) ?? [];
       for (const [i, entry] of entries.entries()) {
         const key = join(path, entry.name);
+        this.positions.set(key, this.rows.length);
         this.rows.push({ entry, key, depth: level, position: i + 1, siblings: entries.length });
-        if (this.expanded.has(key) && !this.failures.has(key)) walk(key, level + 1);
+        if (this.expanded.has(key) && !this.failures.has(key) && !this.pending.has(key))
+          walk(key, level + 1);
       }
     };
     walk("", 0);
-    if (!this.rows.length) {
-      this.focus = -1;
-      this.host.removeAttribute("aria-activedescendant");
-      this.surface.style.height = "";
-      this.surface.replaceChildren(notice("This archive is empty."));
-    } else {
-      this.surface.style.height = this.rows.length * rowHeight + "px";
-      this.focus = 0;
-      while (path) {
-        const index = this.rows.findIndex((row) => row.key === path);
-        if (index >= 0) {
-          this.focus = index;
-          break;
-        }
-        path = dirname(path);
-      }
-      if (target || this.host.matches(":focus-visible")) this.scroll();
-      else this.paint();
-    }
+    this.viewport.reset(this.rows.length);
+    while (path && !this.positions.has(path)) path = dirname(path);
+    this.focus = this.positions.get(path) ?? (this.rows.length ? 0 : -1);
+    this.paint(!!target || this.host.matches(":focus-visible"));
   }
-  private scroll() {
-    const top = this.focus * rowHeight;
-    if (
-      top >= 0 &&
-      (top < this.host.scrollTop || top + rowHeight > this.host.scrollTop + this.host.clientHeight)
-    )
-      this.host.scrollTop = Math.max(0, top - this.host.clientHeight / 2);
-    this.paint();
+  private paint(reveal = false) {
+    if (this.active)
+      this.viewport.update(this.focus, this.positions.get(this.current) ?? -1, reveal);
   }
-  private paint() {
-    if (!this.rows.length || !this.active) return;
-    const first = Math.max(0, Math.floor(this.host.scrollTop / rowHeight) - 6);
-    const last = Math.min(
-      this.rows.length,
-      Math.ceil((this.host.scrollTop + this.host.clientHeight) / rowHeight) + 6,
+  private row(i: number) {
+    const line = this.rows[i],
+      { entry, key, depth } = line;
+    const dir = directory(entry.type),
+      open = this.expanded.has(key);
+    const failure = this.failures.get(key);
+    const row = el("div", open ? "file-row open" : "file-row");
+    row.style.paddingInlineStart = 10 + depth * 17 + "px";
+    row.dataset.path = key;
+    row.title = failure ?? key;
+    row.setAttribute("role", "treeitem");
+    row.setAttribute("aria-level", String(depth + 1));
+    row.setAttribute("aria-posinset", String(line.position));
+    row.setAttribute("aria-setsize", String(line.siblings));
+    row.setAttribute("aria-label", key);
+    if (dir) row.setAttribute("aria-expanded", String(open));
+    row.append(
+      el("span", "toggle", dir && icon(ChevronRight, 14)),
+      fileIcon(entry.name, entry.type, open),
+      el("span", "row-name", entry.name),
     );
-    const fragment = document.createDocumentFragment();
-    this.host.removeAttribute("aria-activedescendant");
-    for (let i = first; i < last; i++) {
-      const line = this.rows[i],
-        { entry, key, depth } = line;
-      const dir = directory(entry.type),
-        open = this.expanded.has(key);
-      const failure = this.failures.get(key);
-      const active = this.current === key;
-      const row = el(
-        "div",
-        "file-row" +
-          (active ? " selected" : "") +
-          (i === this.focus ? " focused" : "") +
-          (open ? " open" : ""),
-      );
-      row.id = "tree-row-" + i;
-      row.style.transform = "translateY(" + i * rowHeight + "px)";
-      row.style.paddingInlineStart = 10 + depth * 17 + "px";
-      row.dataset.path = key;
-      row.title = failure ?? key;
-      row.setAttribute("role", "treeitem");
-      row.setAttribute("aria-level", String(depth + 1));
-      row.setAttribute("aria-posinset", String(line.position));
-      row.setAttribute("aria-setsize", String(line.siblings));
-      row.setAttribute("aria-selected", String(active));
-      row.setAttribute("aria-label", key);
-      if (i === this.focus) this.host.setAttribute("aria-activedescendant", row.id);
-      if (dir) row.setAttribute("aria-expanded", String(open));
-      row.append(
-        el("span", "toggle", dir && icon(ChevronRight, 14)),
-        fileIcon(entry.name, entry.type, open),
-        el("span", "row-name", entry.name),
-      );
-      if (this.pending.has(key)) {
-        row.setAttribute("aria-busy", "true");
-        row.append(el("span", "spinner"));
-      } else if (failure && open) {
-        row.setAttribute("aria-description", failure + ". Enter to retry.");
-        row.append(el("span", "warning", "Retry"));
-      }
-      if (this.b) {
-        const status = this.statuses.get(key) ?? entry.status;
-        if ((!dir || status !== "?") && status !== "=")
-          row.append(el("span", "status status-" + status, status));
-      }
-      row.onclick = () => {
-        this.host.focus({ preventScroll: true });
-        this.focus = i;
-        void this.toggle(line);
-      };
-      fragment.append(row);
+    if (this.pending.has(key)) {
+      row.setAttribute("aria-busy", "true");
+      row.append(el("span", "spinner"));
+    } else if (failure && open) {
+      row.setAttribute("aria-description", failure + ". Enter to retry.");
+      row.append(el("span", "warning", "Retry"));
     }
-    this.surface.replaceChildren(fragment);
+    if (this.b) {
+      const status = this.statuses.get(key) ?? entry.status;
+      if ((!dir || status !== "?") && status !== "=")
+        row.append(el("span", "status status-" + status, status));
+    }
+    row.onclick = () => {
+      this.host.focus({ preventScroll: true });
+      this.focus = i;
+      void this.toggle(line);
+    };
+    return row;
   }
   private keydown(event: KeyboardEvent) {
     if (!this.rows.length || event.altKey || event.metaKey || event.ctrlKey || event.isComposing)
@@ -274,7 +240,7 @@ export class FileTree {
         break;
       case "PageDown":
       case "PageUp": {
-        const step = Math.max(1, Math.floor(this.host.clientHeight / rowHeight) - 1);
+        const step = this.viewport.pageSize;
         this.focus = Math.max(
           0,
           Math.min(this.rows.length - 1, this.focus + (event.key === "PageDown" ? step : -step)),
@@ -291,10 +257,7 @@ export class FileTree {
         break;
       case "ArrowLeft":
         if (this.expanded.has(row.key)) void this.toggle(row, true);
-        else if (row.depth) {
-          const parent = dirname(row.key);
-          this.focus = this.rows.findIndex((r) => r.key === parent);
-        }
+        else if (row.depth) this.focus = this.positions.get(dirname(row.key))!;
         break;
       case "Enter":
         void this.toggle(row);
@@ -303,6 +266,6 @@ export class FileTree {
         return;
     }
     event.preventDefault();
-    this.scroll();
+    this.paint(true);
   }
 }

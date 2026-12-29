@@ -1,7 +1,6 @@
-import { ArrowUpRight, FileUp, FolderOpen, LockKeyhole, Search } from "lucide";
-import { button, dialog, el, icon, message, notice } from "./dom.js";
-import { archiveURL, basename, dirname, fromURL, fuzzy } from "./paths.js";
-import { fileIcon } from "./icons.js";
+import { ArrowUpRight, FileUp, FolderOpen, LockKeyhole } from "lucide";
+import { button, dialog, el, icon } from "./dom.js";
+import { archiveURL } from "./paths.js";
 import type { ViewerSource } from "./navigation.js";
 
 export function shortcuts(root: HTMLElement) {
@@ -128,7 +127,6 @@ export function openDialog(
     event.preventDefault();
     try {
       const value = archiveURL(url.value);
-      fromURL(value);
       modal.close();
       load(value, live.checked);
     } catch {
@@ -153,93 +151,4 @@ export function openDialog(
       inner.append(item);
     }
   }
-}
-export function search(
-  root: HTMLElement,
-  files: () => Promise<string[]>,
-  choose: (path: string) => void,
-  load: (url: string) => void,
-  history: () => void,
-) {
-  const { inner, modal } = dialog(root, "Find a file", "finder");
-  const input = el("input");
-  input.type = "search";
-  input.placeholder = "Search names and paths…";
-  input.setAttribute("aria-label", "Search paths");
-  const list = el("div", "results", notice("Reading directories…"));
-  const field = el("label", "search-field", icon(Search, 18), input, el("kbd", "", "Esc"));
-  inner.append(
-    field,
-    list,
-    el("footer", "search-foot", "↑ ↓ Navigate   ·   ↵ Open   ·   > URL   ·   ? Recent"),
-  );
-  let all: string[] | undefined,
-    index = 0;
-  let results: HTMLButtonElement[] = [];
-  function pick(path: string) {
-    modal.close();
-    choose(path);
-  }
-  function focus(n: number) {
-    index = n;
-    results.forEach((b, i) => b.classList.toggle("current", index === i));
-    results[n]?.scrollIntoView({ block: "nearest" });
-  }
-  function update() {
-    const query = input.value.trim();
-    if (query.startsWith(">") || query === "?") {
-      results = [];
-      list.replaceChildren(
-        notice(query === "?" ? "Enter to open recent archives" : "Enter to open this address"),
-      );
-      return;
-    }
-    if (!all) return;
-    results = fuzzy(all, query).paths.map((path) => {
-      const b = button(path, null, () => pick(path), "match", "");
-      b.append(
-        fileIcon(basename(path)),
-        el("strong", "", basename(path)),
-        el("span", "muted", dirname(path)),
-      );
-      return b;
-    });
-    if (results.length) {
-      list.replaceChildren(...results);
-      focus(0);
-    } else list.replaceChildren(notice("No matching paths"));
-  }
-  input.oninput = update;
-  input.onkeydown = (e) => {
-    const query = input.value.trim();
-    if (e.key === "Enter") {
-      e.preventDefault();
-      if (query === "?") {
-        modal.close();
-        history();
-      } else if (query.startsWith(">")) {
-        try {
-          const url = archiveURL(query.slice(1));
-          fromURL(url);
-          modal.close();
-          load(url);
-        } catch {
-          list.replaceChildren(notice("Invalid archive URL"));
-        }
-      } else results[index]?.click();
-    }
-    if (["ArrowDown", "ArrowUp"].includes(e.key) && results.length) {
-      e.preventDefault();
-      focus((index + (e.key === "ArrowDown" ? 1 : -1) + results.length) % results.length);
-    }
-  };
-  input.focus();
-  void files()
-    .then((value) => {
-      if (modal.open) {
-        all = value;
-        update();
-      }
-    })
-    .catch((e) => list.replaceChildren(notice(message(e))));
 }

@@ -86,9 +86,22 @@ def sample(page, root, assets, geobuf):
     button(page, "Properties").click()
     expect(page.locator(".property-card")).to_contain_text("248 B")
     page.keyboard.press("Control+k")
-    finder = page.get_by_role("searchbox", name="Search paths")
+    finder = page.get_by_role("combobox", name="Search paths")
+    finder.fill("nothing_matches_here")
+    expect(finder).to_have_attribute("aria-expanded", "false")
+    expect(page.locator(".search-message")).to_contain_text("No matching paths")
+    finder.fill(">")
+    finder.press("Enter")
+    expect(page.locator(".search-message")).to_contain_text("valid archive URL")
     finder.fill("summary")
-    expect(page.locator(".match")).to_have_count(1)
+    result = page.get_by_role("option", name="scripts/summary.py")
+    expect(result).to_have_attribute("aria-selected", "true")
+    expect(finder).to_have_attribute("aria-activedescendant", result.get_attribute("id"))
+    expect(page.locator(".match-count")).to_have_text("1 match")
+    expect(page.locator(".match strong")).to_have_text("summary.py")
+    expect(page.locator(".match strong mark")).to_have_text("ummary")
+    finder.dispatch_event("keydown", {"key": "Enter", "isComposing": True})
+    expect(finder).to_be_focused()
     finder.press("Enter")
     expect(page.locator(".view-lines")).to_contain_text("statistics")
     expect(entry(page, "scripts/summary.py")).to_have_attribute("aria-selected", "true")
@@ -112,6 +125,11 @@ def sample(page, root, assets, geobuf):
     entry(page, "field-notes.md").click()
     expect(page.locator(".sidebar")).to_be_hidden()
     expect(page.locator(".markdown h1")).to_have_text("Field notes")
+    button(page, "Find a file").click()
+    finder.fill("readme")
+    expect(page.locator(".match-count")).to_have_text("1 match")
+    button(page, "Cancel search").click()
+    expect(finder).to_have_count(0)
     page.set_viewport_size({"width": 1330, "height": 800})
     print("Browser: sample, deferred assets, preview, search, theme, mobile and history passed")
 
@@ -163,6 +181,7 @@ def tree_navigation(page):
             name: "file-" + i, type: "symlink",
         }));
         window.lists = [];
+        window.walks = 0;
         const source = {
             version: 4, meta: {}, bytesRead: 0, generation: 0,
             async listDir(path) {
@@ -174,6 +193,10 @@ def tree_navigation(page):
                 return files;
             },
             async stat() { return {type:"symlink",target:"note.txt"} },
+            async walk() {
+                if (++window.walks === 1) throw new Error("Walk interrupted");
+                return files;
+            },
         };
         await view.open(source, {path:"", name:"Tree navigation"});
         }"""
@@ -221,6 +244,26 @@ def tree_navigation(page):
     assert page.evaluate("window.lists") == ["", "a", "b", "b"]
     assert tree.get_by_role("treeitem").count() < 60
     print("Browser: focus across lazy loads, directory retry and virtual tree navigation passed")
+    assert page.evaluate("window.walks") == 0
+    button(page, "Find a file").click()
+    finder = page.get_by_role("combobox", name="Search paths")
+    finder.fill("file")
+    expect(page.locator(".search-message")).to_contain_text("Walk interrupted")
+    button(page, "Retry").click()
+    expect(finder).to_be_focused()
+    expect(page.locator(".match-count")).to_have_text("50 of 10,000 matches")
+    expect(page.get_by_role("option")).to_have_count(50)
+    finder.press("ArrowUp")
+    expect(page.get_by_role("option").last).to_have_attribute("aria-selected", "true")
+    finder.press("ArrowDown")
+    expect(page.get_by_role("option").first).to_have_attribute("aria-selected", "true")
+    finder.press("Escape")
+    expect(finder).to_have_count(0)
+    button(page, "Find a file").click()
+    expect(page.locator(".match-count")).to_have_text("50 of 10,000 files")
+    finder.press("Escape")
+    assert page.evaluate("window.walks") == 2
+    print("Browser: finder retries, result limit, keyboard cycling and cache passed")
 
 
 def fixture(folder):

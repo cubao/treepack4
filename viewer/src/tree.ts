@@ -25,6 +25,7 @@ export class FileTree {
   private epoch = 0;
   private positions = new Map<string, number>();
   private current = "";
+  private files?: Promise<string[]>;
   private viewport: TreeViewport;
   readonly expanded = new Set<string>();
   constructor(
@@ -46,7 +47,31 @@ export class FileTree {
     this.viewport.dispose();
     this.host.onkeydown = null;
   }
-  async load(path: string, parent?: Pair) {
+  /** Search is the only operation that needs a complete path list. Keep it
+   * scoped to this exact archive pair and allow failed walks to be retried. */
+  paths() {
+    if (this.files) return this.files;
+    const collect = async (tree: Tree) => {
+      const names: string[] = [];
+      for (const entry of await tree.walk("", { resolveRefs: true }))
+        if (!directory(entry.type)) names.push(entry.name);
+      return names;
+    };
+    const left = collect(this.a);
+    const pending = this.b
+      ? Promise.all([left, collect(this.b)]).then(([a, b]) => {
+          const names = new Set(a);
+          for (const path of b) names.add(path);
+          return [...names];
+        })
+      : left;
+    this.files = pending;
+    void pending.catch(() => {
+      this.files = undefined;
+    });
+    return pending;
+  }
+  private async load(path: string, parent?: Pair) {
     const prior = this.pending.get(path);
     if (prior) return prior;
     const load = async () => {

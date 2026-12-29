@@ -19,9 +19,13 @@ export function fromURL(value: string) {
 }
 export function archiveURL(value: string) {
   const text = value.trim();
-  if (text.startsWith("treepack=")) return new URLSearchParams(text).get("treepack")!;
-  const url = fromURL(text);
-  return new URLSearchParams(url.hash.slice(1)).get("treepack") ?? text;
+  const params = new URLSearchParams(
+    text.startsWith("treepack=") ? text : fromURL(text).hash.slice(1),
+  );
+  const address = params.get("treepack") ?? text;
+  if (!address.trim()) throw new Error("Enter an archive URL.");
+  fromURL(address);
+  return address;
 }
 /** Package-relative link. Reject protocols, network paths, root escapes and invalid escapes. */
 export function linkTarget(current: string, href: string) {
@@ -72,7 +76,7 @@ export function initialFile(entries: Entry[]) {
 }
 const resultLimit = 50;
 
-function rank(text: string, needle: string) {
+function rank(text: string, needle: string, spans?: [number, number][]) {
   let score = -text.length / 10,
     pos = -1,
     slash = -1;
@@ -84,8 +88,22 @@ function rank(text: string, needle: string) {
     if (next === 0 || "/_-.".includes(text[next - 1])) score += 8;
     if (next > slash) score += 3;
     pos = next + c.length - 1;
+    if (spans) {
+      const last = spans.at(-1);
+      if (last && last[1] === next) last[1] = pos + 1;
+      else spans.push([next, pos + 1]);
+    }
   }
   return score;
+}
+
+/** Recompute offsets only for displayed paths. Case conversion can introduce
+ * extra code units, in which case keep the original label unmarked. */
+export function matchRanges(path: string, query: string) {
+  const text = path.toLowerCase();
+  const spans: [number, number][] = [];
+  if (text.length === path.length) rank(text, query.trim().toLowerCase(), spans);
+  return spans;
 }
 
 type Match = { path: string; score: number };

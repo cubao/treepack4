@@ -143,7 +143,7 @@ const view = mountViewer(document.getElementById("viewer"), {
 
 | 操作 | 行为 |
 | --- | --- |
-| Space 或 Ctrl/Cmd+K | 搜索文件路径，上下键选中，回车跳转。输入 `> 地址` 切换数据源，`?` 打开本标签页最近记录 |
+| Space 或 Ctrl/Cmd+K | 搜索文件路径，上下键循环选择，回车跳转，Esc 关闭。输入 `> 地址` 切换数据源，`?` 打开本标签页最近记录 |
 | Ctrl/Cmd+B | 切换文件树。聚焦树后用上下键移动，Home / End 到首尾，Page Up / Page Down 翻页 |
 | → / ← | 展开目录或进入首个子项，折叠目录或返回父级 |
 | Enter | 打开当前文件，展开或折叠当前目录。目录加载失败显示 Retry，再按一次重试 |
@@ -152,6 +152,8 @@ const view = mountViewer(document.getElementById("viewer"), {
 | D | 打开另一份归档，按层合并目录。选中后核对解码字节，查看并排、统一文本、图片或 128 B 一页的字节差异 |
 | R | 记录当前文件或选中文本的笔记，可导入导出带附件的 ZIP。关闭或刷新前请先导出 |
 | ? | 查看快捷键帮助 |
+
+搜索会按输入字符的顺序匹配完整路径，标出文件名和目录中的匹配位置。底部显示命中总数，最多列出前 50 项。结果太多时可以加上父目录名。首次打开搜索会列举当前归档或对比双方的路径，后续查询复用这份清单。列举中断后可保留查询并点击 **Retry**。
 
 `useHash:true` 适用于独占地址片段的独立页面。示例为 `#treepack=./report.treepack&path=README.md&toc=1` 和 `#left=./a.treepack&right=./b.treepack&view=split`。文件和标题的跳转可前进、后退。源码位置支持 `highlight=1,1,1,6`，JSON 字段可用 `highlight=/items/0/name`。本机文件刷新后要重新选择。
 

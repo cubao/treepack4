@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mountViewer, defineViewer, decodeGeobuf } from "@cubao/treepack4-viewer";
 import "@cubao/treepack4-viewer/element";
 import { legacy } from "./vectors.mjs";
-import { fuzzy, linkTarget, initialFile } from "../viewer/dist/paths.js";
+import { archiveURL, fuzzy, linkTarget, initialFile, matchRanges } from "../viewer/dist/paths.js";
 import { hashState, writeHash, acquire } from "../viewer/dist/navigation.js";
 import { delimited, format, hexLines } from "../viewer/dist/data.js";
 import { arrayPreview } from "../viewer/dist/arrays.js";
@@ -205,4 +205,15 @@ test("path search counts all hits, keeps a bounded stable ranking and handles Un
   assert.deepEqual(fuzzy(ties, "文a").paths, ties);
   assert.deepEqual(fuzzy(["X/📁.txt", "🚲.txt", "📁.txt"], "📁t").paths, ["📁.txt", "X/📁.txt"]);
   assert.equal(fuzzy([...paths, "txt"], "txt").paths[0], "txt");
+  assert.deepEqual(matchRanges("文/📁.md", "文/📁m"), [
+    [0, 4],
+    [5, 6],
+  ]);
+  assert.deepEqual(matchRanges("İ.md", "md"), []);
+});
+
+test("an empty or unsupported address cannot be opened from the finder", () => {
+  assert.throws(() => archiveURL("treepack="));
+  assert.throws(() => archiveURL("https://demo.example/#treepack=data%3Atext"));
+  assert.equal(archiveURL("treepack=https%3A%2F%2Fdemo.example%2Fa"), "https://demo.example/a");
 });

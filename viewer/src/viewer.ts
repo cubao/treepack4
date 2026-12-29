@@ -46,8 +46,9 @@ import {
   type Theme,
 } from "./paths.js";
 import { type DiffMode, compare } from "./compare.js";
-import { openDialog, search, shortcuts, unlock, type Recent } from "./dialogs.js";
+import { openDialog, shortcuts, unlock, type Recent } from "./dialogs.js";
 import { fileIcon, logo } from "./icons.js";
+import { search } from "./finder.js";
 import { FileTree } from "./tree.js";
 import { preview, tabs } from "./preview.js";
 import { notes, review } from "./notes.js";
@@ -74,7 +75,6 @@ export class Viewer {
   private current?: Archive;
   private other?: Archive;
   private tree?: FileTree;
-  private files?: Promise<string[]>;
   private history: Recent[] = [];
   private sessions = new Map<ViewerSource, ReturnType<typeof notes>>();
   private copied?: number;
@@ -488,24 +488,11 @@ export class Viewer {
     ).catch(noop);
   }
   private find() {
-    if (!this.current) return;
+    const tree = this.tree;
+    if (!tree) return;
     search(
       this.root,
-      () => {
-        const paths = async (archive?: Archive) =>
-          archive
-            ? (await archive.tree.walk("", { resolveRefs: true }))
-                .filter((e) => !directory(e.type))
-                .map((e) => e.name)
-            : [];
-        this.files ??= Promise.all([paths(this.current), paths(this.other)])
-          .then(([a, b]) => [...new Set([...a, ...b])])
-          .catch((e) => {
-            this.files = undefined;
-            throw e;
-          });
-        return this.files;
-      },
+      () => tree.paths(),
       (path) => this.goto(path),
       (url) => this.userLoad(url, {}),
       () => this.ask(),
@@ -617,7 +604,6 @@ export class Viewer {
       this.other = b;
       this.tree?.dispose();
       this.selection = empty();
-      this.files = undefined;
       this.tree = new FileTree(
         this.list,
         a.tree,
@@ -915,7 +901,6 @@ export class Viewer {
     for (const archive of new Set([this.current, this.other])) archive?.release();
     this.current = this.other = undefined;
     this.tree = undefined;
-    this.files = undefined;
     this.selection = empty();
     this.sessions.clear();
     this.history.length = 0;

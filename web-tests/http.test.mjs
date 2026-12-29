@@ -197,6 +197,45 @@ test("closing an archive discards late resolver results without closing the chil
   child.close();
 });
 
+test("closing the parent discards metadata from a mounted tree already in use", async () => {
+  const data = (await create()).mount("lib", "kid", "test").finish();
+  const opts = { resolveRefs: true };
+  for (const [method, operation] of [
+    ["stat", (r) => r.stat("lib/file", opts)],
+    ["listDir", (r) => r.listDir("lib", opts)],
+    ["walk", (r) => r.walk("", opts)],
+    ["walk", (r) => r.files(opts)],
+    ["walk", (r) => r.resolveTree(opts)],
+    ["stat", (r) => r.resolveTree(opts)],
+  ]) {
+    const started = Promise.withResolvers();
+    const gate = Promise.withResolvers();
+    const calls = [];
+    const delayed = async (name, value) => {
+      calls.push(name);
+      if (name === method) {
+        started.resolve();
+        await gate.promise;
+      }
+      return value;
+    };
+    const items = [{ name: "file", type: "file_blob" }];
+    const tree = {
+      walk: () => delayed("walk", items),
+      listDir: () => delayed("listDir", items),
+      stat: () => delayed("stat", { type: "file_blob", original_size: 3 }),
+    };
+    const parent = await open(data, { resolveMount: () => tree });
+    const result = operation(parent);
+    await started.promise;
+    const count = calls.length;
+    parent.close();
+    gate.resolve();
+    await assert.rejects(result, /closed/i);
+    assert.equal(calls.length, count);
+  }
+});
+
 test("closing during page load does not resume a deleted C++ object", async () => {
   let release;
   const r = await open(

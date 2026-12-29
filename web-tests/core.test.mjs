@@ -381,3 +381,22 @@ test("mount lookup passes the UTF-8 suffix to a caller-owned tree", async () => 
   assert.deepEqual(seen, ["图/🌱.txt"]);
   reader.close();
 });
+
+test("unresolved mount reads return null while directory expansion reports the error", async () => {
+  const data = (await create()).mount("lib", "unknown", "test").finish();
+  let attempts = 0;
+  const reader = await open(data, {
+    resolveMount() {
+      attempts++;
+      return null;
+    },
+  });
+  const opts = { resolveRefs: true };
+  assert.equal(await reader.readFile("lib", opts), null);
+  assert.equal(attempts, 0);
+  assert.equal(await reader.readFile("lib/file", opts), null);
+  await assert.rejects(reader.stat("lib", opts), /Unresolved/);
+  await assert.rejects(reader.listDir("lib/dir", opts), /Unresolved/);
+  assert.equal(attempts, 1);
+  reader.close();
+});

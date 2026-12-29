@@ -255,6 +255,20 @@ def _cat(reader, path, span):
     raise ValueError(f"{path!r} ({kind}) requires a resolver")
 
 
+def _list_json(entries):
+    # Preserve a single JSON array without materializing another dict and
+    # the encoded output for every name in a wide directory at once.
+    batch_size = 1024
+    sys.stdout.write("[")
+    for start in range(0, len(entries), batch_size):
+        if start:
+            sys.stdout.write(", ")
+        batch = entries[start : start + batch_size]
+        encoded = json.dumps([{"name": name, "type": kind} for name, kind in batch])
+        sys.stdout.write(encoded[1:-1])
+    print("]")
+
+
 def _inspect(args, reader):
     if args.command == "info":
         info = {
@@ -279,7 +293,7 @@ def _inspect(args, reader):
         if not entries and args.path and _kind(reader, args.path) not in _DIRECTORIES:
             raise NotADirectoryError(f"{args.path!r} is not a directory")
         if args.json:
-            print(json.dumps([{"name": name, "type": kind} for name, kind in entries]))
+            _list_json(entries)
         else:
             for name, kind in entries:
                 try:

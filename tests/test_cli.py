@@ -108,6 +108,15 @@ def test_listing_json_preserves_names(cli, tmp_path):
     assert b"not found" in cli("ls", "tree", "unknown", "--json", exit_code=1)
 
 
+def test_wide_listing_is_one_json_array(cli, tmp_path):
+    names = [f'{i:04} "\t中\n' for i in range(2049)]
+    with tp.create(tmp_path / "tree", page_size=1024) as w:
+        for name in reversed(names):
+            w.put(name, b"")
+    expected = [{"name": name, "type": "file_blob"} for name in names]
+    assert cli("ls", "tree", "--json").strip() == json.dumps(expected).encode()
+
+
 def test_cat_byte_ranges(cli, tmp_path):
     with tp.create(tmp_path / "tree") as w:
         w.put("plain", b"\x01\x00\xff", compress=False)

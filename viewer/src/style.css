@@ -1041,6 +1041,25 @@
 .tp .compare-bar > span {
   margin-right: auto;
 }
+.tp .hex-bar {
+  flex-wrap: wrap;
+  font-variant-numeric: tabular-nums;
+}
+.tp .hex-page {
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 3px;
+  background: var(--raised);
+  text-align: right;
+}
+.tp .hex-bar .subtle {
+  color: var(--accent);
+}
+.tp.compact .hex-bar > .row {
+  order: 1;
+  flex: 1 0 100%;
+  justify-content: center;
+}
 .tp :is(.code-bar, .compare-bar) select {
   padding: 4px 6px;
 }

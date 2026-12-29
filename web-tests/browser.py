@@ -1,6 +1,7 @@
 """Exercise the built demo with synthetic archives and loopback HTTP servers."""
 
 import argparse
+import filecmp
 import os
 import struct
 import tempfile
@@ -173,6 +174,61 @@ def embedded(page):
     print("Browser: custom element, late result suppression and caller-owned reader passed")
 
 
+def embedded_pages(page):
+    page.evaluate(
+        """async () => {
+        const extra = document.createElement("treepack-viewer");
+        extra.id = "pages";
+        extra.style.cssText = "position:fixed;inset:0;height:100%;z-index:1";
+        const data = new TextEncoder().encode("# Full preview");
+        const files = [{name:"large.md",type:"file_blob"},{name:"note",type:"symlink"}];
+        const source = {
+            version: "live", meta: {}, bytesRead: 0, generation: null, maxFileSize: 4,
+            async listDir() { return files },
+            async stat(path) {
+                return path === "note" ? {type:"symlink",target:"ok"}
+                    : {type:"file_blob",original_size:data.length};
+            },
+            async readFile() { return data },
+            async readRange(path, start, end) {
+                if (start) await new Promise((resolve, reject) => {
+                    window.releasePage = () => reject(new Error("stale page"));
+                });
+                return data.slice(start, end);
+            },
+        };
+        extra.options = { source, path: "large.md", autoLoadLimit: 8 };
+        document.body.append(extra);
+        await new Promise(resolve=>extra.addEventListener("treepack-mount",resolve,{once:true}));
+        await extra.viewer.ready;
+        }"""
+    )
+    extra = page.locator("#pages")
+    expect(extra.locator(".hex")).to_contain_text("23 20 46 75")
+    expect(extra.locator(".hex-bar")).to_contain_text("exceeds 4 B limit")
+    expect(button(extra, "Download file")).to_have_count(0)
+    button(extra, "Next page").click()
+    page.evaluate(
+        """async () => {
+        const extra = document.querySelector("#pages");
+        await extra.viewer.select("note");
+        window.releasePage();
+        }"""
+    )
+    expect(extra.locator(".property-card")).to_contain_text("ok")
+    page.evaluate(
+        """async () => {
+        const extra = document.querySelector("#pages");
+        extra.source.maxFileSize = 64;
+        await extra.viewer.select("large.md");
+        }"""
+    )
+    button(extra, "Load full file").click()
+    expect(extra.locator(".markdown h1")).to_have_text("Full preview")
+    extra.evaluate("el => el.remove()")
+    print("Browser: byte limits, late page failure and full preview passed")
+
+
 def archive_switches(page):
     result = page.evaluate(
         """async () => {
@@ -311,6 +367,10 @@ def tree_navigation(page):
 
 
 def fixture(folder):
+    with (folder / "survey.bin").open("wb") as binary:
+        binary.write(b"Start")
+        binary.seek(32 * 1024 * 1024)
+        binary.write(b"End")
     (folder / "sub").mkdir()
     (folder / "sub" / "hello + 你好.txt").write_bytes(b"hello\n")
     (folder / "empty.txt").write_bytes(b"")
@@ -341,6 +401,47 @@ def fixture(folder):
     (folder / "matrix.npy").write_bytes(data + struct.pack("<120i", *range(120)))
     with ZipFile(folder / "matrices.npz", "w") as out:
         out.write(folder / "matrix.npy", "depths.npy")
+
+
+def byte_pages(page, live, folder):
+    def read_count():
+        return page.evaluate("document.querySelector('treepack-viewer').viewer.reader.bytesRead")
+
+    before = read_count()
+    entry(page, "survey.bin").click()
+    hex_view = page.locator(".hex")
+    expect(hex_view).to_contain_text("00000000    53 74 61 72 74")
+    assert 4096 <= read_count() - before < 8192
+    expect(button(page, "Previous page")).to_be_disabled()
+    jump = page.get_by_role("spinbutton", name="Page number")
+    button(page, "Next page").click()
+    expect(hex_view).to_contain_text("00001000")
+    expect(jump).to_have_value("2")
+    before = read_count()
+    jump.fill("8193")
+    jump.press("Enter")
+    expect(hex_view).to_contain_text("02000000    45 6e 64")
+    expect(jump).to_be_focused()
+    expect(button(page, "Next page")).to_be_disabled()
+    button(page, "Properties").click()
+    expect(page.locator(".property-card")).to_contain_text("32 MiB")
+    button(page, "Bytes").click()
+    expect(jump).to_have_value("8193")
+    assert read_count() - before == 3
+    if not live:
+        with page.expect_download() as item:
+            button(page, "Download file").click()
+        assert item.value.suggested_filename == "survey.bin"
+        assert filecmp.cmp(item.value.path(), folder / "survey.bin", shallow=False)
+        expect(jump).to_have_value("8193")
+    else:
+        (folder / "survey.bin").write_bytes(b"New")
+        button(page, "Previous page").click()
+        expect(page.locator(".notice")).to_contain_text("changed")
+        expect(button(page, "Bytes")).to_have_count(0)
+        expect(button(page, "Download file")).to_have_count(0)
+        button(page, "Retry").click()
+        expect(page.locator(".view-lines")).to_contain_text("New")
 
 
 def remote(page, root, endpoint, live, folder, requests):
@@ -389,6 +490,7 @@ def remote(page, root, endpoint, live, folder, requests):
         entry(page, name).click()
         expect(page.locator(".array-view tbody tr")).to_have_count(100)
         expect(page.locator(".array-view")).to_contain_text("100 / 120")
+    byte_pages(page, live, folder)
     if live:
         (folder / "sub" / "hello + 你好.txt").write_bytes(b"changed\n")
         entry(page, "sub/hello + 你好.txt").click()
@@ -479,6 +581,7 @@ def main():
         )
         sample(page, root, requests, args.geobuf)
         embedded(page)
+        embedded_pages(page)
         archive_switches(page)
         tree_navigation(page)
         for endpoint, is_live in [(normal.url, False), (live.url, True)]:

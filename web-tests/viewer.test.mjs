@@ -6,6 +6,7 @@ import { legacy } from "./vectors.mjs";
 import { archiveURL, fuzzy, linkTarget, initialFile, matchRanges } from "../viewer/dist/paths.js";
 import { hashState, writeHash, acquire } from "../viewer/dist/navigation.js";
 import { Opening } from "../viewer/dist/opening.js";
+import { FileSelection } from "../viewer/dist/selection.js";
 import { delimited, format, hexLines } from "../viewer/dist/data.js";
 import { arrayPreview } from "../viewer/dist/arrays.js";
 import { differences, merged } from "../viewer/dist/compare.js";
@@ -18,6 +19,51 @@ test("both viewer entries are safe to import while server rendering", () => {
   assert.equal(typeof decodeGeobuf, "function");
   assert.equal(globalThis.document, undefined);
   defineViewer();
+});
+
+test("byte pages use direct raw extents and keep a complete read separate", async () => {
+  const info = { type: "file_blob", range: [10, 19], original_size: 1 };
+  const data = Uint8Array.from({ length: 9 }, (_, i) => i);
+  let reads = 0;
+  const tree = {
+    version: 2,
+    stat: async () => info,
+    readFile: async () => {
+      reads++;
+      return data;
+    },
+    readRange: async (_, a, b) => data.slice(a, b),
+  };
+  const select = async (options = {}, desc = info, limit = 4) => {
+    const file = new FileSelection("direct");
+    await file.load({ ...tree, ...options }, desc, () => true, limit);
+    return file;
+  };
+  const partial = await select();
+  assert.equal(partial.pages.length, 9);
+  assert.equal(partial.data, null);
+  assert.equal(partial.tabs[0][1], "Bytes");
+  assert.equal(reads, 0);
+  const pending = partial.full(tree);
+  assert.equal(partial.full(tree), pending);
+  assert.deepEqual(await pending, data);
+  assert.equal(reads, 1);
+  assert.equal(partial.data, null);
+  await assert.rejects(partial.full({ readFile: async () => data.slice(0, 1) }), /Incomplete/);
+  const limited = await select({ maxFileSize: 3 }, info, Infinity);
+  assert.equal(limited.pages.pageSize, 3);
+  assert.equal(limited.canLoad, false);
+  assert.deepEqual(await limited.pages.read(6, 9), data.slice(6));
+  assert.ok(hexLines(data.slice(6), 0x100000000).startsWith("100000000    06 07 08"));
+  for (const file of [
+    await select({ encrypted: true }),
+    await select({}, { ...info, compressed: true }),
+    await select({ stat: async () => null }),
+    await select({}, info, 9),
+  ]) {
+    assert.equal(file.pages, null);
+    assert.deepEqual(file.data, data);
+  }
 });
 test("initial selection, nested fuzzy paths, URL fragment and relative links", () => {
   const files = ["README.md", "index.md", "index.html", "README.txt"].map((name) => ({

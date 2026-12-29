@@ -160,3 +160,9 @@ const view = mountViewer(document.getElementById("viewer"), {
 `useHash:true` 适用于独占地址片段的独立页面。示例为 `#treepack=./report.treepack&path=README.md&toc=1` 和 `#left=./a.treepack&right=./b.treepack&view=split`。文件和标题的跳转可前进、后退。源码位置支持 `highlight=1,1,1,6`，JSON 字段可用 `highlight=/items/0/name`。本机文件刷新后要重新选择。
 
 Markdown 支持标题、链接、表格、公式和包内媒体。独立 HTML 采用静态沙箱，允许包内样式和图片，禁用脚本以及外部网络访问。图表代码围栏保留为源码。笔记仅在当前页面内存中维护，没有连接远端评审服务。下载保存解码后的原始文件，不使用截短的显示文本或格式化后的 JSON。
+
+### 分页查看大文件
+
+在单包查看器中，超过 32 MiB 的 live 文件或包内未压缩、未加密的直接文件先打开 **Bytes**。每页最多 4 KiB，输入页码后按 Enter 可以直接跳至末页。页码从 1 开始，左侧十六进制偏移从 0 开始。切到 **Properties** 再返回，会保留当前页。局部读取无法验证整个文件的摘要。
+
+单击 **Load full file** 才会加载完整文件并打开常规预览。单击 **Download file** 会读取并保存完整文件。嵌入时可用 `autoLoadLimit` 按字节调整自动加载阈值，设为 `Infinity` 可自动加载读取器允许的完整文件。超过读取器 `maxFileSize` 的直接文件仍可翻页，整文件操作不可用。压缩、加密、挂载的文件和双包对比沿用完整读取路径。

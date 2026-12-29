@@ -1,6 +1,6 @@
-import { ChevronLeft, ChevronRight } from "lucide";
-import { button, el, message, notice, options, Scope } from "./dom.js";
-import { decoded, decodeGeobuf, format, hexLines, unpack, type GeobufDecoder } from "./data.js";
+import { hexPane } from "./bytes.js";
+import { el, message, notice, options, Scope } from "./dom.js";
+import { decoded, decodeGeobuf, format, unpack, type GeobufDecoder } from "./data.js";
 import { extension, pretty, type Panel } from "./paths.js";
 import { media } from "./media.js";
 import type { CodeOptions } from "./editor.js";
@@ -22,24 +22,6 @@ export function tabs(path: string, data: Uint8Array): [Panel, string][] {
   return labels;
 }
 
-function hex(data: Uint8Array) {
-  const out = el("pre", "hex");
-  const position = el("span", "");
-  const pages = Math.max(1, Math.ceil(data.length / 4096));
-  let current = 0;
-  const prev = button("Previous page", ChevronLeft, () => show(current - 1));
-  const next = button("Next page", ChevronRight, () => show(current + 1));
-  function show(page: number) {
-    current = page;
-    prev.disabled = page === 0;
-    next.disabled = page + 1 >= pages;
-    position.textContent = page + 1 + " / " + pages;
-    out.textContent = hexLines(data, page * 4096, Math.min(data.length, (page + 1) * 4096));
-    out.scrollTop = 0;
-  }
-  show(0);
-  return el("div", "hex-pane", el("div", "code-bar", position, prev, next), out);
-}
 async function code(host: HTMLElement, name: string, text: string, opts: CodeOptions) {
   const { showCode } = await import("./editor.js");
   if (opts.scope.active) await showCode(host, name, text, opts);
@@ -104,8 +86,7 @@ export async function preview(
     ext = extension(path);
   if (panel === "source") {
     if (tabs(path, data).some(([p, s]) => p === "source" && s === "Bytes")) {
-      host.replaceChildren(hex(data));
-      return;
+      return hexPane(host, data, scope);
     }
     return code(host, path, decoded(data.subarray(0, 20_000_000)), opts);
   }

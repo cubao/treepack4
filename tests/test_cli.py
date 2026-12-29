@@ -99,6 +99,18 @@ def test_invalid_patch_reports_position_without_publishing(cli, tmp_path):
     assert path.read_bytes() == before and not (tmp_path / "out").exists()
 
 
+def test_patch_metadata_requires_unicode_text(cli, tmp_path):
+    path = tmp_path / "work"
+    with tp.create(path, work=True):
+        pass
+    before = path.read_bytes()
+    err = cli("patch", "work", "--meta", r'{"label":"\ud800"}', exit_code=1)
+    assert b"--meta" in err and b"UTF-8" in err and path.read_bytes() == before
+    cli("patch", "work", "--meta", r'{"label":"\ud801\udc00"}')
+    with tp.Reader(path) as r:
+        assert r.meta == {"label": "\U00010400"}
+
+
 def test_passcode_options_without_a_terminal(monkeypatch, capsys):
     def prompt(*args):
         raise EOFError

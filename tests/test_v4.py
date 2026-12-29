@@ -48,6 +48,22 @@ def test_empty_tree(tmp_path):
         assert r.resolve_tree() == {} and r.files == [] and r.verify() == 0
 
 
+def test_metadata_rejects_unpaired_surrogates_without_losing_state(tmp_path):
+    path = tmp_path / "unicode"
+    valid = {"名称": ["\U00010400", "a\0b"]}
+    with tp.create(path, meta=valid) as w:
+        for invalid in ({"\ud800": 1}, {"key": ["\udfff"]}):
+            with pytest.raises(ValueError, match="UTF-8"):
+                w.set_meta(invalid)
+            with pytest.raises(ValueError, match="UTF-8"):
+                w.put("file", b"rejected-data", attributes=invalid)
+        w.put("file", b"ok", attributes=valid)
+    assert b"rejected-data" not in path.read_bytes()
+    with tp.Reader(path) as r:
+        assert r.meta == valid and r.stat("file")["名称"] == valid["名称"]
+        assert r.read_file("file") == b"ok" and r.verify() == 1
+
+
 def test_destination_created_while_writing(tmp_path):
     dest = tmp_path / "snapshot"
     with pytest.raises(FileExistsError), tp.create(dest) as w:

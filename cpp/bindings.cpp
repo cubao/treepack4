@@ -44,6 +44,15 @@ nb::object python(const Json& value) {
         return nb::bool_(value.get<bool>());
     return nb::none();
 }
+
+// A Python str can contain lone surrogates, including JSON escape sequences.
+std::string metadata_text(nb::handle obj) {
+    std::string text;
+    if (!nb::try_cast(obj, text))
+        throw nb::value_error("metadata text must be valid UTF-8");
+    return text;
+}
+
 Json native(nb::handle obj, unsigned depth = 0) {
     if (depth > max_depth)
         throw nb::value_error("metadata nesting limit exceeded");
@@ -54,7 +63,7 @@ Json native(nb::handle obj, unsigned depth = 0) {
         for (auto [k, v] : nb::borrow<nb::dict>(obj)) {
             if (!nb::isinstance<nb::str>(k))
                 throw nb::type_error("expected string key");
-            d[nb::cast<std::string>(k)] = native(v, depth + 1);
+            d[metadata_text(k)] = native(v, depth + 1);
         }
         return d;
     }
@@ -65,7 +74,7 @@ Json native(nb::handle obj, unsigned depth = 0) {
         return a;
     }
     if (nb::isinstance<nb::str>(obj))
-        return nb::cast<std::string>(obj);
+        return metadata_text(obj);
     if (nb::isinstance<nb::bytes>(obj)) {
         const auto s = view(nb::borrow<nb::bytes>(obj));
         return Json::binary(Bytes(s.begin(), s.end()));

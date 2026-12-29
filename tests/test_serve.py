@@ -11,6 +11,7 @@ from urllib.request import Request, urlopen
 import pytest
 
 import treepack4 as tp
+from treepack4 import cli
 
 
 @pytest.fixture
@@ -41,7 +42,8 @@ def running(folder, mode="range", **kwargs):
             assert not thread.is_alive()
 
 
-def test_virtual_range_slicing(folder, monkeypatch):
+@pytest.fixture
+def folder_reads(monkeypatch):
     calls = []
     original = tp.Folder.read_range
 
@@ -50,6 +52,25 @@ def test_virtual_range_slicing(folder, monkeypatch):
         return original(self, path, start, end)
 
     monkeypatch.setattr(tp.Folder, "read_range", track)
+    return calls
+
+
+@pytest.mark.parametrize("mode", ["live", "range"])
+def test_cli_remote_range(folder, mode, capsysbinary, monkeypatch, folder_reads):
+    # Keep the target outside the HTTP reader's 8 KiB root prefetch.
+    (folder / "src" / "z").write_bytes(bytes(8192))
+    monkeypatch.delenv("TREEPACK4_PASSCODE", raising=False)
+    with running(folder, mode) as server:
+        flags = ["--live"] if mode == "live" else []
+        assert cli.main(["cat", server.url, "src/a.txt", "--range", "1:4", *flags]) == 0
+        assert capsysbinary.readouterr().out == b"lph"
+        assert [read for read in folder_reads if read[0] != "src/z"] == [("src/a.txt", 1, 4)]
+        assert cli.main(["ls", server.url, "empty", "--json", *flags]) == 0
+        assert capsysbinary.readouterr().out.strip() == b"[]"
+
+
+def test_virtual_range_slicing(folder, folder_reads):
+    calls = folder_reads
     v = tp.VirtualArchive(folder)
     assert calls == []
     with tp.Reader(v, size=v.size) as r:

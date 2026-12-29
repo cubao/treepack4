@@ -57,6 +57,34 @@ def test_empty_missing_and_wrong_kind(cli, tmp_path):
     assert b"resolver" in cli("cat", "tree", "offsite", exit_code=1)
 
 
+def test_listing_json_preserves_names(cli, tmp_path):
+    with tp.create(tmp_path / "tree") as w:
+        w.mkdir("empty")
+        w.put("行\n名\t.txt", b"data")
+    assert json.loads(cli("ls", "tree", "--json")) == [
+        {"name": "empty", "type": "dir"},
+        {"name": "行\n名\t.txt", "type": "file_blob"},
+    ]
+    assert json.loads(cli("ls", "tree", "empty", "--json")) == []
+    assert b"not found" in cli("ls", "tree", "unknown", "--json", exit_code=1)
+
+
+def test_cat_byte_ranges(cli, tmp_path):
+    with tp.create(tmp_path / "tree") as w:
+        w.put("plain", b"\x01\x00\xff", compress=False)
+        w.put("packed", b"abc" * 100, compress=True)
+        w.symlink("link", "plain")
+        w.value("inline", "文件")
+    for path in ("plain", "packed", "link", "inline"):
+        data = cli("cat", "tree", path)
+        assert cli("cat", "tree", path, "--range", "1:3") == data[1:3]
+    assert cli("cat", "tree", "plain", "--range", "3:3") == b""
+    for path in ("plain", "inline"):
+        assert b"outside" in cli("cat", "tree", path, "--range", "0:7", exit_code=1)
+    for bad in ("5:3", "2:", ":1", "a:b", "1:2:3", "1:-2"):
+        assert b"START:END" in cli("cat", "tree", "plain", "--range", bad, exit_code=2)
+
+
 def test_invalid_patch_reports_position_without_publishing(cli, tmp_path):
     path = tmp_path / "work"
     with tp.create(path, work=True) as w:
@@ -140,6 +168,7 @@ def test_encrypted_cli(tmp_path, cli):
     assert b"passcode" in cli("info", "p", exit_code=1)
     assert b"passcode" in cli("info", "p", exit_code=1, passcode="incorrect-secret")
     assert json.loads(cli("info", "p", passcode=code))["kdf"] == "argon2id"
+    assert cli("cat", "p", "file", "--range", "1:3", passcode=code) == b"at"
     cli("patch", "p", "--move", "file", "new", passcode=code)
     cli("squash", "p", "f", passcode=code)
     with tp.Reader(tmp_path / "f", passcode=code) as reader:

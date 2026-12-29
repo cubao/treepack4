@@ -41,6 +41,15 @@ def _metadata(value):
     return result
 
 
+def _byte_range(value):
+    parts = value.split(":")
+    if len(parts) == 2 and all(part.isascii() and part.isdecimal() for part in parts):
+        start, end = map(int, parts)
+        if start <= end:
+            return start, end
+    raise argparse.ArgumentTypeError("expected START:END with 0 <= START <= END")
+
+
 class _Operation(argparse.Action):
     def __call__(self, parser, namespace, values, option_string=None):
         ops = getattr(namespace, self.dest, None)
@@ -108,7 +117,16 @@ Run treepack4 COMMAND --help for command options.""",
     listing.add_argument(
         "path", nargs="?", default="", help="directory inside the archive (default: root)"
     )
+    listing.add_argument(
+        "--json", action="store_true", help="emit an array of {name, type} entries"
+    )
     cat.add_argument("path", help="file path inside the archive")
+    cat.add_argument(
+        "--range",
+        type=_byte_range,
+        metavar="START:END",
+        help="decoded byte offsets, zero-based with an exclusive end. Partial raw reads skip the whole-file checksum",
+    )
     source("verify", "Check reachable ranges, metadata and file contents.")
 
     checkout = source("checkout", "Create a new editable v4 working copy.")
@@ -219,6 +237,24 @@ def _kind(reader, path):
     return entry["type"]
 
 
+def _cat(reader, path, span):
+    data = reader.read_file(path) if span is None else reader.read_range(path, *span)
+    if data is not None:
+        return data
+    kind = _kind(reader, path)
+    if kind in _DIRECTORIES:
+        raise IsADirectoryError(f"{path!r} is a directory. Use treepack4 ls")
+    if span is not None and kind in ("value", "symlink"):
+        # Archive read_range only handles blobs. Match cat's UTF-8 output
+        # for inline values and link targets, without following links.
+        data = reader.read_file(path)
+        start, end = span
+        if end > len(data):
+            raise ValueError("range outside file")
+        return data[start:end]
+    raise ValueError(f"{path!r} ({kind}) requires a resolver")
+
+
 def _inspect(args, reader):
     if args.command == "info":
         info = {
@@ -235,16 +271,13 @@ def _inspect(args, reader):
         entries = reader.list_dir(args.path)
         if not entries and args.path and _kind(reader, args.path) not in _DIRECTORIES:
             raise NotADirectoryError(f"{args.path!r} is not a directory")
-        for name, kind in entries:
-            print(f"{kind}\t{name}")
+        if args.json:
+            print(json.dumps([{"name": name, "type": kind} for name, kind in entries]))
+        else:
+            for name, kind in entries:
+                print(f"{kind}\t{name}")
     elif args.command == "cat":
-        data = reader.read_file(args.path)
-        if data is None:
-            kind = _kind(reader, args.path)
-            if kind in _DIRECTORIES:
-                raise IsADirectoryError(f"{args.path!r} is a directory. Use treepack4 ls")
-            raise ValueError(f"{args.path!r} ({kind}) requires a resolver")
-        sys.stdout.buffer.write(data)
+        sys.stdout.buffer.write(_cat(reader, args.path, args.range))
     elif args.command == "verify":
         print(f"Verified {reader.verify()} local files")
 

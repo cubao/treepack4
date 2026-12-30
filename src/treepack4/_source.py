@@ -8,6 +8,7 @@ import sys
 import threading
 from contextlib import contextmanager, nullcontext
 from http.client import IncompleteRead
+from io import BytesIO
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -157,6 +158,80 @@ class CallbackSource(Source):
         self.size = None if size in (None, -1) else size
 
 
+def _bounded_body(response, limit):
+    """Read at most one excess byte, even without Content-Length."""
+    data = BytesIO()
+    while True:
+        part = response.read(min(1 << 20, limit - data.tell() + 1))
+        if not part:
+            return data.getvalue()
+        if len(part) > limit - data.tell():
+            raise FormatError("HTTP body exceeds read limit")
+        data.write(part)
+
+
+def http_get(request, timeout, *, span=None, probe=False, expected=None, limit=None):
+    """Read one exact, identity-encoded representation or byte range.
+
+    Only an archive header probe may extend past EOF. A live file and a
+    pinned archive both require the complete requested interval.
+    """
+    request.add_header("Accept-Encoding", "identity")
+    if span is not None:
+        start, end = span
+        if not 0 <= start < end:
+            raise ValueError("invalid range")
+        request.add_header("Range", f"bytes={start}-{end - 1}")
+    try:
+        response = urlopen(request, timeout=timeout)
+    except HTTPError as exc:
+        exc.close()
+        if exc.code in (409, 410, 412):
+            raise SourceChanged("source changed or expired") from exc
+        raise
+    with response:
+        if response.headers.get("Content-Encoding", "identity").lower() != "identity":
+            raise OSError("unexpected HTTP content encoding")
+        total = size = None
+        tag = response.headers.get("ETag")
+        if span is None:
+            if response.status != 200 or "Content-Range" in response.headers:
+                raise OSError("expected complete HTTP 200 response")
+            if limit is None:
+                raise ValueError("missing HTTP body limit")
+        else:
+            if response.status != 206:
+                raise OSError("expected HTTP 206")
+            m = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", response.headers.get("Content-Range", ""))
+            if not m:
+                raise OSError("bad Content-Range")
+            first, last, total = map(int, m.groups())
+            if probe:
+                end = min(end, total)
+            if first != start or last != end - 1 or not first <= last < total:
+                raise OSError("bad Content-Range")
+            size = end - start
+        if expected is not None and expected != (total, tag):
+            raise SourceChanged("HTTP object changed")
+        declared = response.headers.get("Content-Length")
+        if declared is not None:
+            if not re.fullmatch(r"[0-9]+", declared):
+                raise OSError("bad Content-Length")
+            length = int(declared)
+            if size is not None and length != size:
+                raise SourceChanged("HTTP range length changed")
+            if size is None and length > limit:
+                raise FormatError("HTTP body exceeds read limit")
+            size = length
+        try:
+            data = _bounded_body(response, limit) if size is None else response.read(size + 1)
+        except IncompleteRead as exc:
+            raise SourceChanged("HTTP response interrupted") from exc
+        if size is not None and len(data) != size:
+            raise SourceChanged("HTTP response length changed")
+        return data, total, tag
+
+
 class HTTPSource(Source):
     remote = True
 
@@ -172,47 +247,19 @@ class HTTPSource(Source):
         return self._read(0, HEADER_SIZE, header=True)
 
     def _read(self, start, size, *, header=False):
-        end = start + size - 1
         request = Request(self.url)
         for name, value in self.headers.items():
             if name.lower() in ("range", "if-match", "accept-encoding"):
                 raise ValueError("reserved HTTP range header")
             # User-supplied headers may carry credentials for the original origin.
             request.add_unredirected_header(name, value)
-        request.add_header("Accept-Encoding", "identity")
-        request.add_header("Range", f"bytes={start}-{end}")
         if self.etag is not None and not self.etag.startswith("W/"):
             request.add_header("If-Match", self.etag)
-        try:
-            response = urlopen(request, timeout=self.timeout)
-        except HTTPError as exc:
-            exc.close()
-            if exc.code in (409, 410, 412):
-                raise SourceChanged("source changed or expired") from exc
-            raise
-        with response:
-            if (
-                response.status != 206
-                or response.headers.get("Content-Encoding", "identity") != "identity"
-            ):
-                raise OSError("expected unencoded HTTP 206")
-            m = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", response.headers.get("Content-Range", ""))
-            if header and m and int(m[3]) < size:
-                size = int(m[3])
-                end = size - 1
-            if not m or int(m[1]) != start or int(m[2]) != end or int(m[3]) <= end:
-                raise OSError("bad Content-Range")
-            total, tag = int(m[3]), response.headers.get("ETag")
-            if self.size is not None and (self.size != total or self.etag != tag):
-                raise SourceChanged("HTTP object changed")
-            self.etag, self.size = tag, total
-            try:
-                data = response.read(size + 1)
-            except IncompleteRead as exc:
-                raise SourceChanged("HTTP range interrupted") from exc
-            if len(data) != size:
-                raise SourceChanged("HTTP range length changed")
-            return data
+        expected = (self.size, self.etag) if self.size is not None else None
+        data, self.size, self.etag = http_get(
+            request, self.timeout, span=(start, start + size), probe=header, expected=expected
+        )
+        return data
 
 
 def source(value, size, headers, timeout):

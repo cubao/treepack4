@@ -31,9 +31,13 @@ export interface PageRef {
   start: number;
   end: number;
   digest: string;
+  first?: number;
+  stop?: number;
 }
 export interface Operations {
   stat: Descriptor | null;
+  // Only allocate a pair when a suffix crosses a mount.
+  locate: Descriptor | null | [mount: Descriptor, remainder: string];
   list: Entry[];
   walk: Entry[];
   files: string[];

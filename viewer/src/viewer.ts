@@ -1,4 +1,4 @@
-import { directory, PasscodeError, SourceChanged, type Descriptor } from "@cubao/treepack4";
+import { SourceChanged } from "@cubao/treepack4";
 import {
   Archive as Package,
   BookOpen,
@@ -24,7 +24,6 @@ import styles from "./styles.js";
 import { button, download, el, icon, message, notice, Scope, stored } from "./dom.js";
 import {
   address,
-  acquire,
   hashState,
   label,
   writeHash,
@@ -42,22 +41,25 @@ import {
   size,
   version,
   type Panel,
-  type Role,
   type Theme,
 } from "./paths.js";
-import { type DiffMode, compare } from "./compare.js";
-import { openDialog, search, shortcuts, unlock, type Recent } from "./dialogs.js";
+import { type DiffMode, type Pair, compare } from "./compare.js";
+import { openDialog, shortcuts, unlock, type Recent } from "./dialogs.js";
 import { fileIcon, logo } from "./icons.js";
-import { FileTree } from "./tree.js";
-import { preview, tabs } from "./preview.js";
+import { hexPane } from "./bytes.js";
+import { FileSelection } from "./selection.js";
+import { search } from "./finder.js";
+import { Opening } from "./opening.js";
+import { directoryEntries, FileTree } from "./tree.js";
+import { preview } from "./preview.js";
 import { notes, review } from "./notes.js";
 
-interface FileSelection {
-  path: string;
-  info: Descriptor | null;
-  data: Uint8Array | null;
+interface OpenBehavior {
+  method?: "push" | "replace";
+  retain?: boolean;
+  after?: (tree: FileTree) => void;
 }
-const empty = (): FileSelection => ({ path: "", info: null, data: null });
+
 const noop = () => {};
 const isInput = (item: EventTarget | undefined) =>
   item instanceof HTMLElement &&
@@ -67,14 +69,13 @@ const isInput = (item: EventTarget | undefined) =>
 export class Viewer {
   readonly ready: Promise<void>;
   private readonly lifetime = new Scope();
-  private pending = new AbortController();
+  private pending?: Opening;
   private display = new Scope();
-  private selection = empty();
+  private selection = new FileSelection();
   private revision = 0;
   private current?: Archive;
   private other?: Archive;
   private tree?: FileTree;
-  private files?: Promise<string[]>;
   private history: Recent[] = [];
   private sessions = new Map<ViewerSource, ReturnType<typeof notes>>();
   private copied?: number;
@@ -159,7 +160,7 @@ export class Viewer {
         args,
         right,
         state?.right ? { live: state.rightLive } : opts.right,
-        "replace",
+        { method: "replace" },
       );
     } else {
       this.welcome();
@@ -394,7 +395,13 @@ export class Viewer {
       !!state.live !== !!this.current?.live ||
       !!state.rightLive !== !!this.other?.live
     ) {
-      return this.load(source, state, state.right, { live: state.rightLive }, "replace");
+      return this.load(
+        source,
+        state,
+        state.right,
+        { live: state.rightLive },
+        { method: "replace" },
+      );
     }
     await this.navigate(state.path ?? "", { ...state, expanded: state.expanded ?? [] }, "replace");
   }
@@ -487,29 +494,40 @@ export class Viewer {
       comparing && this.current ? this.compare(source, settings) : this.open(source, settings)
     ).catch(noop);
   }
-  private find() {
-    if (!this.current) return;
-    search(
-      this.root,
-      () => {
-        const paths = async (archive?: Archive) =>
-          archive
-            ? (await archive.tree.walk("", { resolveRefs: true }))
-                .filter((e) => !directory(e.type))
-                .map((e) => e.name)
-            : [];
-        this.files ??= Promise.all([paths(this.current), paths(this.other)])
-          .then(([a, b]) => [...new Set([...a, ...b])])
-          .catch((e) => {
-            this.files = undefined;
-            throw e;
-          });
-        return this.files;
+  private get canReopen() {
+    return !!(address(this.current?.source) || address(this.other?.source));
+  }
+  private reopen(after?: (tree: FileTree) => void) {
+    const a = this.current,
+      b = this.other;
+    if (!a || !this.tree) return;
+    void this.load(
+      a.source,
+      {
+        name: a.name,
+        live: a.live,
+        path: this.path,
+        expanded: [...this.tree.expanded],
+        preview: this.panel !== "source",
+        anchor: this.anchor,
+        highlight: this.highlight,
       },
-      (path) => this.goto(path),
-      (url) => this.userLoad(url, {}),
-      () => this.ask(),
-    );
+      b?.source,
+      { name: b?.name, live: b?.live },
+      { method: "replace", after },
+    ).catch(noop);
+  }
+  private find(query = "") {
+    const tree = this.tree;
+    if (!tree) return;
+    search(this.root, {
+      query,
+      files: () => tree.paths(),
+      choose: (path) => this.goto(path),
+      load: (url) => this.userLoad(url, {}),
+      history: () => this.ask(),
+      reopen: this.canReopen ? (value) => this.reopen(() => this.find(value)) : undefined,
+    });
   }
   async open(source: ViewerSource, options: LoadOptions = {}) {
     await this.load(source, options);
@@ -522,8 +540,7 @@ export class Viewer {
       { name, live, path: this.path, expanded: [...(this.tree?.expanded ?? [])] },
       right,
       options,
-      "push",
-      true,
+      { retain: true },
     );
   }
   async closeComparison() {
@@ -534,8 +551,7 @@ export class Viewer {
       { name, live, path: this.path, expanded: [...(this.tree?.expanded ?? [])] },
       undefined,
       {},
-      "push",
-      true,
+      { retain: true },
     );
   }
   async select(path: string, opts: Pick<LoadOptions, "preview" | "anchor" | "highlight"> = {}) {
@@ -562,108 +578,111 @@ export class Viewer {
         line ? { highlight: [line[1], 1, line[1], 1].join(","), preview: false } : { anchor },
       ).catch(noop);
   }
-  private async obtain(
-    source: ViewerSource,
-    settings: LoadOptions,
-    role: Role,
-    signal: AbortSignal,
-  ) {
-    let passcode = settings.passcode;
-    for (;;) {
-      signal.throwIfAborted();
-      try {
-        return await acquire(source, { ...settings, passcode }, this.opts, role, signal);
-      } catch (e) {
-        if (!(e instanceof PasscodeError) || signal.aborted) throw e;
-        passcode = await unlock(this.root, settings.name || label(source), !!passcode, signal);
-        if (!passcode) throw new DOMException("Unlock cancelled", "AbortError");
-      }
-    }
+  private cancelOpening() {
+    this.pending?.cancel();
+    this.pending = undefined;
+  }
+  private resume() {
+    return this.navigate(
+      this.path,
+      {
+        preview: this.panel !== "source",
+        anchor: this.anchor,
+        highlight: this.highlight,
+      },
+      "replace",
+    );
   }
   private async load(
     source: ViewerSource,
     settings: LoadOptions,
     right?: ViewerSource,
     other: LoadOptions = {},
-    method: "replace" | "push" = "push",
-    retain = false,
+    { method = "push", retain = false, after }: OpenBehavior = {},
   ) {
     if (!this.lifetime.active) throw new Error("Viewer destroyed.");
-    this.pending.abort();
-    this.pending = new AbortController();
-    const { signal } = this.pending;
-    const revision = ++this.revision;
+    this.cancelOpening();
+    const pending = new Opening(
+      [this.current, this.other],
+      this.opts,
+      retain,
+      (name, retry, signal) => unlock(this.root, name, retry, signal),
+    );
+    this.pending = pending;
+    this.revision++;
     this.display.dispose();
     this.bar.replaceChildren();
     this.content.replaceChildren(notice("Opening " + label(source) + "…"));
-    let a: Archive | undefined, b: Archive | undefined;
-    const reuse = (s: ViewerSource, options: LoadOptions) => {
-      if (!retain || (this.opts.request && address(s)) || options.passcode !== undefined) return;
-      return [this.current, this.other].find(
-        (item) => item && item.source === s && item.live === !!options.live,
-      );
-    };
-    const owned = (item?: Archive) => item === this.current || item === this.other;
+    let a: Archive, b: Archive | undefined, entries: Pair[];
     try {
-      a =
-        reuse(source, settings) ??
-        (await this.obtain(source, settings, right ? "left" : "view", signal));
-      if (right) b = reuse(right, other) ?? (await this.obtain(right, other, "right", signal));
-      if (signal.aborted || revision !== this.revision)
-        throw new DOMException("Cancelled", "AbortError");
-      for (const old of new Set([this.current, this.other]))
-        if (old && old !== a && old !== b) old.release();
-      this.current = a;
-      this.other = b;
-      this.tree?.dispose();
-      this.selection = empty();
-      this.files = undefined;
-      this.tree = new FileTree(
-        this.list,
-        a.tree,
-        b?.tree,
-        (path) => this.goto(path),
-        () => this.refresh(),
-      );
-      this.refresh(false);
-      const entries = await this.tree.start();
-      if (signal.aborted || revision !== this.revision) return;
-      let path = settings.path === undefined ? initialFile(entries) : cleanPath(settings.path);
-      if (!b && path.startsWith("index/") && !entries.some((e) => e.name === "index"))
-        path = path.slice(6);
-      this.history = [
-        { source: a.source, name: a.name, path, live: a.live },
-        ...this.history.filter((entry) => entry.source !== source),
-      ].slice(0, 12);
-      await this.navigate(path, settings, method);
+      a = await pending.open(source, settings, right ? "left" : "view");
+      b = right ? await pending.open(right, other, "right") : undefined;
+      if (this.pending !== pending) return;
+      entries = await directoryEntries(a.tree, b?.tree);
     } catch (error) {
-      if (a && !owned(a)) a.release();
-      if (b && !owned(b) && a !== b) b.release();
-      if (signal.aborted || this.revision !== revision) return;
+      if (this.pending !== pending) return;
+      this.cancelOpening();
       if (error instanceof DOMException && error.name === "AbortError") {
-        if (this.current) await this.navigate(this.path, {}, "replace");
+        if (this.current) await this.resume();
         else this.welcome();
         return;
       }
-      this.fail(error, () => {
-        void this.load(
-          source,
-          { ...settings, passcode: undefined },
-          right,
-          { ...other, passcode: undefined },
-          method,
-        ).catch(noop);
-      });
+      this.fail(
+        error,
+        () => {
+          void this.load(
+            source,
+            { ...settings, passcode: undefined },
+            right,
+            { ...other, passcode: undefined },
+            { method, retain: retain && !(error instanceof SourceChanged), after },
+          ).catch(noop);
+        },
+        this.current ? () => void this.resume().catch(noop) : undefined,
+      );
       throw error;
     }
+    if (this.pending !== pending) return;
+    pending.commit(a, b);
+    this.pending = undefined;
+    this.root.querySelector<HTMLDialogElement>("dialog.finder[open]")?.close();
+    this.current = a;
+    this.other = b;
+    this.tree?.dispose();
+    this.selection = new FileSelection();
+    this.tree = new FileTree(
+      this.list,
+      a.tree,
+      b?.tree,
+      entries,
+      (path) => this.goto(path),
+      () => this.refresh(),
+      this.canReopen ? (path) => this.reopen((tree) => tree.focusPath(path)) : undefined,
+    );
+    this.refresh(false);
+    let path = settings.path === undefined ? initialFile(entries) : cleanPath(settings.path);
+    if (!b && path.startsWith("index/") && !entries.some((e) => e.name === "index"))
+      path = path.slice(6);
+    this.history = [
+      { source: a.source, name: a.name, path, live: a.live },
+      ...this.history.filter((entry) => entry.source !== a.source),
+    ].slice(0, 12);
+    const navigation = this.navigate(path, settings, method);
+    const revision = this.revision;
+    try {
+      await navigation;
+    } finally {
+      // A refreshed root can be searchable even if the old selection disappeared.
+      if (revision === this.revision) after?.(this.tree);
+    }
   }
-  private fail(error: unknown, retry: () => void) {
+  private fail(error: unknown, retry: () => void, back?: () => void) {
     this.content.replaceChildren(
       notice(
         message(error),
         el(
           "div",
-          "row",
+          "row recovery",
           button("Retry", RefreshCw, retry, "subtle", "Retry"),
           button(
             "Open another archive",
@@ -672,6 +691,7 @@ export class Viewer {
             "subtle",
             "Open another archive",
           ),
+          back && button("Return to archive", null, back, "subtle"),
         ),
       ),
     );
@@ -679,13 +699,14 @@ export class Viewer {
   }
   private async navigate(rawPath: string, settings: LoadOptions, method: "push" | "replace") {
     if (!this.current || !this.tree || !this.lifetime.active) return;
+    this.cancelOpening();
     const path = cleanPath(rawPath);
     const id = ++this.revision;
     this.display.dispose();
     this.display = new Scope();
     this.highlight = settings.highlight ?? "";
     this.anchor = settings.anchor ?? "";
-    this.selection = { path, info: null, data: null };
+    this.selection = new FileSelection(path);
     this.panel = settings.preview === false ? "source" : "preview";
     this.content.replaceChildren(notice("Loading…"));
     this.toolbar();
@@ -718,8 +739,7 @@ export class Viewer {
                 { name: b.name, live: b.live, path, expanded: [...tree.expanded] },
                 a.source,
                 { name: a.name, live: a.live },
-                "push",
-                true,
+                { retain: true },
               ).catch(noop);
             },
             close: () => {
@@ -734,19 +754,10 @@ export class Viewer {
         const [info] = await Promise.all([reader.stat(path, { resolveRefs: true }), reveal]);
         if (!valid()) return;
         if (!info) throw new Error("Path not found — " + path);
-        this.selection.info = info;
-        if (!directory(info.type) && info.type !== "treepack_ref" && info.type !== "symlink") {
-          const data = await reader.readFile(path, { resolveRefs: true });
-          if (!valid()) return;
-          this.selection.data = data;
-        }
-        const data = this.selection.data;
-        const preferred = !data
-          ? "properties"
-          : settings.preview === false
-            ? "source"
-            : tabs(path, data)[0][0];
-        await this.present(preferred, false);
+        await this.selection.load(reader, info, valid, this.opts.autoLoadLimit);
+        if (!valid()) return;
+        const source = settings.preview === false && this.selection.data;
+        await this.present(source ? "source" : this.selection.tabs[0][0], false);
       }
       if (!valid()) return;
       const item = this.history.find((entry) => entry.source === this.current?.source);
@@ -758,24 +769,43 @@ export class Viewer {
     } catch (error) {
       if (!valid()) return;
       this.toolbar();
-      const archive = this.current;
-      this.fail(error, () => {
-        if (error instanceof SourceChanged && address(archive.source)) {
-          void this.load(
-            archive.source,
-            { name: archive.name, live: archive.live, path, expanded: [...tree.expanded] },
-            undefined,
-            {},
-            "replace",
-          ).catch(noop);
-        } else this.goto(path);
-      });
+      this.readError(error);
       this.sync(method);
       throw error;
     }
   }
+  private readError(error: unknown) {
+    const path = this.path;
+    if (error instanceof SourceChanged) {
+      this.tree?.invalidate(error);
+      this.display.dispose();
+      this.selection = new FileSelection(path);
+      this.toolbar();
+    }
+    this.fail(error, () => {
+      if (error instanceof SourceChanged && this.canReopen) this.reopen();
+      else this.goto(path);
+    });
+  }
+  private async loadFull(save: boolean) {
+    const selection = this.selection;
+    if (!this.current || !selection.pages) return;
+    this.display.dispose();
+    const scope = (this.display = new Scope());
+    this.content.replaceChildren(notice("Loading " + size(selection.pages.length) + "…"));
+    try {
+      const data = await selection.full(this.current.tree);
+      if (!scope.active) return;
+      if (save) download(data, basename(selection.path));
+      else selection.show(data);
+      this.showStatus();
+      await this.present(save ? this.panel : selection.tabs[0][0]);
+    } catch (e) {
+      if (scope.active) this.readError(e);
+    }
+  }
   private toolbar() {
-    const { path, info, data } = this.selection;
+    const { path, info, data, pages } = this.selection;
     const trail = el("div", "trail");
     if (!path) trail.append(icon(Package, 16), el("strong", "", "Archive details"));
     else {
@@ -789,11 +819,11 @@ export class Viewer {
     }
     this.bar.replaceChildren(trail);
     if (!this.other && path) {
-      if (data) this.bar.append(el("span", "muted file-size", size(data.length)));
+      if (data || pages)
+        this.bar.append(el("span", "muted file-size", size(data?.length ?? pages?.length)));
       if (info) {
         const switches = el("div", "tabs");
-        const items: [Panel, string][] = data ? tabs(path, data) : [["properties", "Properties"]];
-        for (const [id, title] of items) {
+        for (const [id, title] of this.selection.tabs) {
           const b = button(title, null, () => void this.present(id), "tab");
           b.setAttribute("aria-pressed", String(this.panel === id));
           switches.append(b);
@@ -820,8 +850,12 @@ export class Viewer {
           "icon copy-path",
         ),
       );
-      if (data)
-        this.bar.append(button("Download file", Download, () => download(data, basename(path))));
+      if (this.selection.canLoad)
+        this.bar.append(
+          button("Download file", Download, () =>
+            data ? download(data, basename(path)) : void this.loadFull(true),
+          ),
+        );
     }
   }
   private metadata() {
@@ -845,7 +879,7 @@ export class Viewer {
     return el("div", "property-view", box);
   }
   private async present(panel: Panel, sync = true) {
-    const { data, path, info } = this.selection;
+    const { data, path, info, pages } = this.selection;
     if (!this.current || !path || !info) return;
     this.display.dispose();
     const scope = (this.display = new Scope());
@@ -853,6 +887,21 @@ export class Viewer {
     this.panel = panel;
     this.toolbar();
     if (sync) this.sync("replace");
+    if (pages && panel === "source") {
+      try {
+        await hexPane(this.content, pages, scope, {
+          load: this.selection.canLoad ? () => void this.loadFull(false) : undefined,
+          limit: pages.limit,
+          update: () => this.showStatus(),
+          error: (e) => this.readError(e),
+        });
+      } catch (e) {
+        if (!scope.active) return;
+        if (!sync) throw e;
+        this.readError(e);
+      }
+      return;
+    }
     if (!data || panel === "properties") {
       const fields: Record<string, string> = { Path: path, Type: info.type };
       if (info.range) {
@@ -907,7 +956,7 @@ export class Viewer {
   }
   destroy() {
     if (!this.lifetime.active) return;
-    this.pending.abort();
+    this.cancelOpening();
     this.revision++;
     this.lifetime.dispose();
     this.display.dispose();
@@ -915,8 +964,7 @@ export class Viewer {
     for (const archive of new Set([this.current, this.other])) archive?.release();
     this.current = this.other = undefined;
     this.tree = undefined;
-    this.files = undefined;
-    this.selection = empty();
+    this.selection = new FileSelection();
     this.sessions.clear();
     this.history.length = 0;
     clearTimeout(this.copied);

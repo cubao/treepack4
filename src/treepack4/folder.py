@@ -2,19 +2,19 @@
 
 from __future__ import annotations
 
-import hashlib
 import os
 import stat
 import threading
 from bisect import bisect_right
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 from ._codec import Crypto
 from ._source import SourceChanged
 from .reader import Entry, Tree
-from .writer import COPY_CHUNK, PAGE_SIZE, Writer, create
+from .writer import PAGE_SIZE, Writer, create
 
 _DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
 _FILE_FLAGS = (
@@ -207,6 +207,10 @@ class Folder(Tree):
             return None
 
     def read_range(self, path, start=0, end=None):
+        return b"".join(self._read_chunks(path, None, start, end))
+
+    def _read_chunks(self, path, chunk_size, start=0, end=None):
+        """Keep one checked handle for the whole transfer, including empty files."""
         path = _validate(path)
         parent, _, name = path.rpartition("/")
         if not name:
@@ -221,7 +225,8 @@ class Folder(Tree):
             if not 0 <= start <= end <= size:
                 raise ValueError("range outside file")
             if pin.type == "symlink":
-                return pin.target.encode()[start:end]
+                yield pin.target.encode()[start:end]
+                return
             local = name if fd is not None else current / name
             file = os.open(local, _FILE_FLAGS, dir_fd=fd)
             with os.fdopen(file, "rb") as stream:
@@ -232,11 +237,16 @@ class Folder(Tree):
                 if opened != pin.stamp and not (os.name == "nt" and opened[:-1] == pin.stamp[:-1]):
                     raise SourceChanged("file replaced before read")
                 stream.seek(start)
-                data = stream.read(end - start)
-                if _stamp(os.fstat(file)) != opened or len(data) != end - start:
+                while start < end:
+                    length = end - start if chunk_size is None else min(chunk_size, end - start)
+                    data = stream.read(length)
+                    if len(data) != length:
+                        raise SourceChanged("file truncated during read")
+                    yield data
+                    start += length
+                if _stamp(os.fstat(file)) != opened:
                     raise SourceChanged("file changed during read")
             self._pin(path, current, fd, name)
-            return data
 
     def read_file(self, path):
         try:
@@ -349,19 +359,6 @@ def pack(
                 w.mkdir(name)
             elif kind == "symlink":
                 w.symlink(name, tree.read_file(name).decode())
-            elif passcode is None and (
-                compress is False or (compress is None and pin.stamp[3] > 64 << 20)
-            ):
-                size = pin.stamp[3]
-                start = w._pos()
-                sha = hashlib.sha256()
-                for pos in range(0, size, COPY_CHUNK):
-                    block = tree.read_range(name, pos, min(size, pos + COPY_CHUNK))
-                    w._stream.write(block)
-                    sha.update(block)
-                if not size:
-                    tree.stat(name)
-                w._index.put_blob(name, start, w._pos(), False, size, sha.digest(), None)
             else:
-                w.put(name, tree.read_file(name), compress=compress)
+                w._put_disk_file(name, pin.stamp[3], partial(tree._read_chunks, name), compress)
     return w.commit

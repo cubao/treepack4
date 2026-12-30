@@ -1,6 +1,8 @@
-# treepack4 0.1.0 验证记录
+# treepack4 验证记录
 
 测试针对[已确认的 v4 格式](spec/v4.md)和[两个目录服务入口](spec/serve.md)。旧包对照只使用行为文档、黑盒参考包和样本基线。项目本身的构建和常规测试无需相邻仓库。
+
+下文保留 0.1.0 的验证记录。最近一次[合成输入回归](#合成输入回归)单独列出，可在没有外部数据集的环境复现。
 
 ## 旧版对照
 
@@ -172,3 +174,49 @@ node web-tests/corpus.mjs "$CORPUS" --roundtrip
 - [浏览器测试](../web-tests/browser.py)在 Chromium 打开生产构建，覆盖跨源 Range、按层 live、变更后重试、口令重试、包内媒体、静态 HTML、源码、比较、笔记 ZIP、导航和窄屏布局。
 - 按[本地联调说明](web.md)载入 `@cubao/notshapely@0.6.3` 时，核对示例 Geobuf 解出的四个站点、坐标和 GeoJSON。另在没有该包的独立目录构建、运行并验证降级提示。
 - [外部使用测试](../web-tests/packages.mjs)将两个实际 npm 压缩包安装到工作区外，检查 Node.js 读写、TypeScript 严格类型检查、Vite 构建和 worker、WASM 资源。两种依赖配置均执行 `npm publish --dry-run`。这些本地检查不验证 npm 组织的发布权限。
+
+## 合成输入回归
+
+在 Apple M3、macOS arm64 上对照 `ca71e0e` 和 `d6b0c76`。以下测量使用 CPython 3.12.10 和 Node.js 26.13.0。每次新建读取器，两版读同一份输入。次数包含头尾、根索引和目录页，字节数为所有回调长度之和。
+
+| 输入和操作 | 之前的回调次数 | 之后的回调次数 | 两版各自读取 |
+| --- | ---: | ---: | ---: |
+| 交替写入 12,000 个空文件和 12,000 个单字节文件，Python `verify()` | 5,989 | 5 | 489,096 B |
+| 32,000 个文件中覆盖一个，Python 和 WASM 分别列出所有文件 | 1,734 | 10 | 1,350,289 B |
+| 同一工作文件，Python `verify()` | 1,737 | 13 | 1,478,289 B |
+
+工作文件共 1,481,196 B。两种读取器只合并相邻的可达目录页，校验仍逐个检查文件摘要。单路径查询保持按需读取，32 个分散路径的 `stat` 回调次数中位数均为 6。内存回调几乎没有等待开销，Node 列出全树的耗时中位数为 33.8 和 34.6 ms（预热一次，各测五次）。回调次数的降幅不能直接换算成耗时降幅。
+
+在仓库根目录生成两份临时输入。将 `PY_BEFORE` 和 `PY_AFTER` 设为分别安装两版包的 Python 解释器路径。两次运行使用同一份[测量脚本](../scripts/benchmark_reader.py)。比较 `list_calls`、`list_bytes`、`verify_calls`、`verify_bytes` 和 `verified_files`。压缩库版本可能影响目录页长度。
+
+```sh
+samples=$(mktemp -d)
+"$PY_AFTER" - "$samples" <<'PY'
+from pathlib import Path
+import sys
+import treepack4 as tp
+
+base = Path(sys.argv[1])
+with tp.create(base / "empty.tp4") as w:
+    for i in range(12_000):
+        w.put(f"z{i:05}", b"")
+        w.put(f"a{i:05}", bytes([i % 256]))
+with tp.create(base / "edit.tp4", work=True, page_size=1024) as w:
+    for i in range(32_000):
+        w.put(f"items/{i:07}", i.to_bytes(4, "big"))
+with tp.edit(base / "edit.tp4", page_size=1024) as w:
+    w.put("items/0009000", b"new!")
+PY
+for exe in "$PY_BEFORE" "$PY_AFTER"; do
+    "$exe" scripts/benchmark_reader.py "$samples/empty.tp4"
+    "$exe" scripts/benchmark_reader.py "$samples/edit.tp4"
+done
+```
+
+另外单独测量了三项开销。
+
+- 在八层子目录中打包一个 65 MiB 文件，输入文件打开次数从 65 降到 1。每个 MiB 填充对应的块序号，默认 `pack` 后检查跨块边界和完整校验。预热一次再测七次，进程 CPU 时间中位数从 44.8 降到 35.9 ms。
+- 按上面的四字节文件构造方法写入 250,000 项，使用默认页大小，不追加编辑。用文件回调单独执行 `verify()`，四个新进程的峰值 RSS 中位数从 144.9 降到 86.9 MB。此处未先调用 `files` 或 `resolve_tree`，以免把展开整棵树的内存计入校验。
+- 在 Chromium 的 50,000 项文件树中连续向下移动 40 次，用 `MutationObserver` 统计加入视口的行元素，从 1,240 个降到 36 个。选择 32 MiB 加 3 B 的未压缩明文文件时，含元数据的首次读取从 33,562,835 降到 12,496 B（Range），从 33,554,539 降到 4,258 B（live）。跳到第 8,193 页只取最后 3 B。局部预览不执行整文件校验，完整下载另行核对内容。
+
+正确性另用固定种子 739057，在明文和 PBKDF2 工作文件上分别做 31 批和 4 批编辑，每批 80 次，混合新增、覆盖、移动和删除。目录页预算轮换 512 B、1 KiB、2 KiB 和 8 KiB。每次追加前读取提交号以固定旧快照，追加后核对旧文件前缀和原读者的结果。两个版本的 Python 和 WASM 读端分别检查 37 个提交及两份整理后的归档，每轮核对 50,759 个成员的路径、长度和内容摘要。默认整理前后的可达文件存储字节一致。

@@ -44,7 +44,7 @@ make viewer-dev NOTSHAPELY_TARBALL=build/local-deps/cubao-notshapely-0.6.3.tgz
 .venv/bin/treepack4 serve ./project --mode live --origin http://127.0.0.1:8080
 ```
 
-复制命令输出的完整 URL，点 **Open**。Range 模式直接打开，live 模式勾选 **Live directory**。后者按层访问，重新查看已观察的文件时会验证其身份与时间。发生变化会提示会话失效，点 **Retry** 可取得新会话。首次打开全局搜索会遍历子目录。两种服务的边界见[协议](spec/serve.md)。
+复制命令输出的完整 URL，点 **Open**。Range 模式直接打开，live 模式勾选 **Live directory**。后者按层访问，重新查看已观察的文件时会验证其身份与时间。发生变化会提示会话失效，点 **Retry** 可取得新会话。查看器会尝试恢复搜索词、已展开的目录和对比双方。首次打开全局搜索会遍历子目录。使用宿主直接传入的 `Tree` 时，需要宿主提供新的读取器。两种服务的边界见[协议](spec/serve.md)。
 
 链接可能包含访问凭据。独立演示页会把 URL 放入浏览器片段，分享前要检查链接。嵌入其他网站时默认关闭地址同步，敏感数据源应保留这个默认值。
 
@@ -53,8 +53,8 @@ make viewer-dev NOTSHAPELY_TARBALL=build/local-deps/cubao-notshapely-0.6.3.tgz
 从仓库运行 `make npm-pack` 后，可以在其他项目安装本地构建的两个包。文件名随各包版本变化。
 
 ```sh
-npm install /path/to/dist/npm/cubao-treepack4-0.1.1.tgz \
-            /path/to/dist/npm/cubao-treepack4-viewer-0.1.1.tgz
+npm install /path/to/dist/npm/cubao-treepack4-0.2.0.tgz \
+            /path/to/dist/npm/cubao-treepack4-viewer-0.2.0.tgz
 ```
 
 从公开 registry 安装时，核心包和查看器可分别用 `npm install @cubao/treepack4` 和 `npm install @cubao/treepack4-viewer`。若要查看 Geobuf，还需在使用方项目安装可选依赖。普通构建不依赖相邻源码目录。
@@ -97,6 +97,8 @@ try {
 ```
 
 上述示例供 Vite 等构建工具使用。也可通过 `element.source` 传入浏览器文件、二进制数据或已打开的 `Tree`。在 `treepack-mount` 后访问 `element.viewer`，文件切换时监听 `treepack-select`。修改 `path` 可复用已打开的归档。
+
+调用 `await viewer.open(source, { path })` 时，查看器先取得新归档的根目录。打开或加载根目录失败时，原归档仍可用，点击 **Return to archive** 可重新显示先前的文件。开始对比时，两侧根目录都成功才切换。若根目录已打开但指定的初始路径不存在，查看器保留新归档并显示路径错误，`open()` 返回的 Promise 会被拒绝。调用方传入的 `Tree` 由调用方负责关闭。
 
 ### Vue 3 中使用
 
@@ -143,14 +145,26 @@ const view = mountViewer(document.getElementById("viewer"), {
 
 | 操作 | 行为 |
 | --- | --- |
-| Space 或 Ctrl/Cmd+K | 搜索文件路径，上下键选中，回车跳转。输入 `> 地址` 切换数据源，`?` 打开本标签页最近记录 |
-| Ctrl/Cmd+B | 切换左树。上下键选文件，左右键展开或折叠目录 |
+| Space 或 Ctrl/Cmd+K | 搜索文件路径，上下键循环选择，回车跳转，Esc 关闭。输入 `> 地址` 切换数据源，`?` 打开本标签页最近记录 |
+| Ctrl/Cmd+B | 切换文件树。聚焦树后用上下键移动，Home / End 到首尾，Page Up / Page Down 翻页 |
+| → / ← | 展开目录或进入首个子项，折叠目录或返回父级 |
+| Enter | 打开当前文件，展开或折叠当前目录。目录加载失败显示 Retry，再按一次重试 |
 | T | 在 Markdown 阅读模式切换标题目录。相对链接和媒体从同一归档解析 |
 | Source | 查看只读源码，Ctrl/Cmd+F 查找，Alt+Z 切换换行，Ctrl/Cmd+M 切换小地图 |
 | D | 打开另一份归档，按层合并目录。选中后核对解码字节，查看并排、统一文本、图片或 128 B 一页的字节差异 |
 | R | 记录当前文件或选中文本的笔记，可导入导出带附件的 ZIP。关闭或刷新前请先导出 |
 | ? | 查看快捷键帮助 |
 
+搜索会按输入字符的顺序匹配完整路径，标出文件名和目录中的匹配位置。底部显示命中总数，最多列出前 50 项。结果太多时可以加上父目录名。首次打开搜索会列举当前归档或对比双方的路径，后续查询复用这份清单。列举中断后可保留查询并点击 **Retry**。
+
 `useHash:true` 适用于独占地址片段的独立页面。示例为 `#treepack=./report.treepack&path=README.md&toc=1` 和 `#left=./a.treepack&right=./b.treepack&view=split`。文件和标题的跳转可前进、后退。源码位置支持 `highlight=1,1,1,6`，JSON 字段可用 `highlight=/items/0/name`。本机文件刷新后要重新选择。
 
 Markdown 支持标题、链接、表格、公式和包内媒体。独立 HTML 采用静态沙箱，允许包内样式和图片，禁用脚本以及外部网络访问。图表代码围栏保留为源码。笔记仅在当前页面内存中维护，没有连接远端评审服务。下载保存解码后的原始文件，不使用截短的显示文本或格式化后的 JSON。
+
+### 分页查看大文件
+
+在单包查看器中，超过 32 MiB 的 live 文件或包内未压缩、未加密的直接文件先打开 **Bytes**。每页最多 4 KiB，输入页码后按 Enter 可以直接跳至末页。页码从 1 开始，左侧十六进制偏移从 0 开始。切到 **Properties** 再返回，会保留当前页。局部读取无法验证整个文件的摘要。
+
+字节视图按可用宽度每行显示 16、8 或 4 个字节，右侧同时显示可打印的 ASCII 字符。旋转屏幕或调整侧栏宽度只重新排版当前页，无需重新下载。
+
+单击 **Load full file** 才会加载完整文件并打开常规预览。单击 **Download file** 会读取并保存完整文件。嵌入时可用 `autoLoadLimit` 按字节调整自动加载阈值，设为 `Infinity` 可自动加载读取器允许的完整文件。超过读取器 `maxFileSize` 的直接文件仍可翻页，整文件操作不可用。压缩、加密、挂载的文件和双包对比沿用完整读取路径。

@@ -42,6 +42,7 @@ Windows 可用 `.venv\Scripts\Activate.ps1`。修改 C++ 后重新运行 `python
 | [reader.py](../src/treepack4/reader.py)、[writer.py](../src/treepack4/writer.py) | 数据源、快照选择、事务、落盘同步、恢复和按区间整理 |
 | [_codec.py](../src/treepack4/_codec.py) | 使用现有库完成 zstd 编解码、密钥派生和认证加密 |
 | [folder.py](../src/treepack4/folder.py)、[server.py](../src/treepack4/server.py) | 目录观察、虚拟字节布局和 HTTP 服务 |
+| [_source.py](../src/treepack4/_source.py)、[live.py](../src/treepack4/live.py) | 本地与远程字节源、HTTP 响应校验和 live 会话客户端 |
 | [公共类型声明](../src/treepack4/__init__.pyi)、[命令行](../src/treepack4/cli.py) | Python 和终端入口 |
 
 构建与检查的组织方式参考 notshapely 在 `ecee9db8dd49bab64f5f65b7f345147eae237065` 的 [pyproject.toml](https://github.com/cubao/notshapely/blob/ecee9db8dd49bab64f5f65b7f345147eae237065/pyproject.toml)、[提交前检查](https://github.com/cubao/notshapely/blob/ecee9db8dd49bab64f5f65b7f345147eae237065/.pre-commit-config.yaml)和 [wheel 流程](https://github.com/cubao/notshapely/blob/ecee9db8dd49bab64f5f65b7f345147eae237065/.github/workflows/wheels.yml)。
@@ -141,7 +142,7 @@ WASM 入口使用两条加载路径。异步读取器按需向 C++ 索引提供�
 **新建信任关系后，须在两天内通过该关系首次成功发布。** 逾期需重新配置，详见 [npm 的有效期说明](https://docs.npmjs.com/trusted-publishers/#trusted-publisher-configuration-expiry)。预演不会验证 OIDC 身份。
 
 1. 将 `npm/package.json` 和 `viewer/package.json` 更新为同一个尚未发布的版本，检查查看器对核心包的依赖范围，更新并提交根目录的 `package-lock.json`。
-2. 合入前可用 `make npm-dry-run` 预演。已有对应版本标签时，也可运行 `gh workflow run npm.yml --repo cubao/treepack4 --ref v0.1.1 -f publish=false`，将示例标签换成实际版本。
+2. 合入前可用 `make npm-dry-run` 预演。已有对应版本标签时，也可运行 `gh workflow run npm.yml --repo cubao/treepack4 --ref v0.2.0 -f publish=false`，将示例标签换成实际版本。
 3. 合入后执行 `make release_to_npm`。CI 核对版本，重新构建、测试并预演，再用 OIDC 上传本次测试通过的两份压缩包。
 
 本地发布可用 `npm login --registry=https://registry.npmjs.org/` 和 `npm whoami --registry=https://registry.npmjs.org/` 确认登录及权限。`make npm-publish` 会测试、打包、预演并实际上传。默认指定公开 registry，不依赖机器上的镜像设置。

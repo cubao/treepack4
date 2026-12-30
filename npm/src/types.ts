@@ -47,6 +47,8 @@ export interface ReadOptions extends BrowseOptions {
 export interface Tree {
   readonly version: number | "live";
   readonly size: number | null;
+  /** Per-read byte limit, when supplied by the implementation. */
+  readonly maxFileSize?: number;
   readonly meta: Metadata;
   readonly encrypted: boolean;
   readonly isWork: boolean;

@@ -240,12 +240,15 @@ test("arbitrary ranges, limits, malformed frames, and isolation from returned bu
   assert.deepEqual(requests.at(-1), [92, 50]);
   assert.equal((await r.readRange("data", 512, 512)).length, 0);
   await assert.rejects(r.readRange("data", 511, 513));
+  await assert.rejects(r.readRange("data", 0, "3"), FormatError);
   const copy = await r.readFile("data");
   copy.fill(0);
   assert.deepEqual(await r.readFile("data"), Uint8Array.from(raw));
   await assert.rejects(r.readFile("bad"), FormatError);
   r.close();
   const limited = await open(bytes, { maxFileSize: 3 });
+  assert.equal(limited.maxFileSize, 3);
+  assert.deepEqual(await limited.readRange("data", 300, 303), Uint8Array.from(raw.slice(300, 303)));
   await assert.rejects(limited.readFile("data"), FormatError);
   assert.equal(await limited.readText("small"), "abc");
   limited.close();
@@ -284,6 +287,58 @@ test("explicit external and mounted readers, loops and shared native page cache"
   r.close();
   child.close();
 });
+test("external resolvers must return bytes within the configured limit", async () => {
+  const file = (await create()).external("data", "id", "store", 1).finish();
+  let result = null;
+  const r = await open(file, { maxFileSize: 3, resolveExternal: () => result });
+  const read = () => r.readFile("data", { resolveRefs: true });
+  assert.equal(await read(), null);
+  result = new Uint8Array(3);
+  assert.deepEqual(await read(), result);
+  result = new Uint8Array(4);
+  await assert.rejects(read(), FormatError);
+  result = "abc";
+  await assert.rejects(read(), TypeError);
+  r.close();
+});
+
+test("file limits cover UTF-8 bytes and the smallest limit on a mount path", async () => {
+  const root = (await create())
+    .mount("lib", "middle", "test")
+    .value("inline", "你好")
+    .symlink("link", "long-name")
+    .put("long-name", "ok")
+    .finish();
+  const middle = (await create()).mount("nested", "leaf", "test").finish();
+  const leaf = (await create())
+    .put("raw", "abcd", { compress: false })
+    .put("packed", "abcd", { compress: true })
+    .value("text", "中")
+    .external("outside", "key", "store", 0)
+    .finish();
+  const local = await open(root, { maxFileSize: 3 });
+  for (const name of ["inline", "link"]) await assert.rejects(local.readFile(name), FormatError);
+  assert.equal(await local.readText("link", { followSymlink: true }), "ok");
+  local.close();
+  const opts = { resolveRefs: true };
+  for (const [outer, inner] of [
+    [3, 100],
+    [100, 3],
+  ]) {
+    const child = await open(leaf, { resolveExternal: () => new Uint8Array(4) });
+    const parent = await open(middle, { resolveMount: () => child, maxFileSize: inner });
+    const reader = await open(root, { resolveMount: () => parent, maxFileSize: outer });
+    assert.equal(await child.readText("raw"), "abcd");
+    for (const name of ["raw", "packed", "outside"])
+      await assert.rejects(reader.readFile("lib/nested/" + name, opts), FormatError);
+    assert.equal(await reader.readText("lib/nested/text", opts), "中");
+    assert.equal(await child.readText("packed"), "abcd");
+    reader.close();
+    parent.close();
+    child.close();
+  }
+});
+
 test("mounted trees support per-level browse, nested search, whole-tree resolution and cycle checks", async () => {
   const leaf = await open(legacy.browse);
   const middle = await open((await create()).mount("kid", "a", "host").finish(), {
@@ -317,6 +372,11 @@ test("mounted trees support per-level browse, nested search, whole-tree resoluti
     ["a.txt", "b.txt"],
   );
   assert.equal(await reader.readText("vendor/kid/README.md", opts), "home\n");
+  assert.equal(await reader.readText("/vendor///kid/src//a.txt/", opts), "alpha\n");
+  assert.equal(await reader.readFile("vendor/kid/missing", opts), null);
+  assert.equal(await reader.readFile("vendor/kid", opts), null);
+  assert.equal(await reader.stat("vendor/kid/src/missing", opts), null);
+  assert.equal(await reader.stat("own/child", opts), null);
   const full = await reader.resolveTree(opts);
   assert.equal(full.vendor.kid.src["a.txt"].original_size, 6);
   assert.equal(full.type.__proto__.original_size, 4);
@@ -336,6 +396,44 @@ test("mounted trees support per-level browse, nested search, whole-tree resoluti
   const loop = await open(file, { resolveMount: () => loop });
   await assert.rejects(loop.resolveTree(opts), /Cyclic/);
   await assert.rejects(loop.files(opts), /Cyclic/);
+  await assert.rejects(loop.stat("vendor/vendor/f", opts), /Cyclic/);
   await assert.rejects(loop.readFile("vendor/vendor/x", opts), /Cyclic/);
   loop.close();
+});
+
+test("mount lookup passes the UTF-8 suffix to a caller-owned tree", async () => {
+  const prefix = "深/".repeat(28);
+  const archive = (await create()).mount(prefix + "模块", "leaf", "local").finish();
+  const seen = [];
+  const child = {
+    async readFile(path) {
+      seen.push(path);
+      return new TextEncoder().encode(path);
+    },
+  };
+  const reader = await open(archive, { resolveMount: () => child });
+  const mounted = "/" + prefix + "/模块//";
+  assert.equal(await reader.readText(mounted + "图/🌱.txt"), null);
+  assert.equal(await reader.readText(mounted + "图/🌱.txt/", { resolveRefs: true }), "图/🌱.txt");
+  assert.deepEqual(seen, ["图/🌱.txt"]);
+  reader.close();
+});
+
+test("unresolved mount reads return null while directory expansion reports the error", async () => {
+  const data = (await create()).mount("lib", "unknown", "test").finish();
+  let attempts = 0;
+  const reader = await open(data, {
+    resolveMount() {
+      attempts++;
+      return null;
+    },
+  });
+  const opts = { resolveRefs: true };
+  assert.equal(await reader.readFile("lib", opts), null);
+  assert.equal(attempts, 0);
+  assert.equal(await reader.readFile("lib/file", opts), null);
+  await assert.rejects(reader.stat("lib", opts), /Unresolved/);
+  await assert.rejects(reader.listDir("lib/dir", opts), /Unresolved/);
+  assert.equal(attempts, 1);
+  reader.close();
 });

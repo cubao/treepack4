@@ -44,6 +44,15 @@ nb::object python(const Json& value) {
         return nb::bool_(value.get<bool>());
     return nb::none();
 }
+
+// A Python str can contain lone surrogates, including JSON escape sequences.
+std::string metadata_text(nb::handle obj) {
+    std::string text;
+    if (!nb::try_cast(obj, text))
+        throw nb::value_error("metadata text must be valid UTF-8");
+    return text;
+}
+
 Json native(nb::handle obj, unsigned depth = 0) {
     if (depth > max_depth)
         throw nb::value_error("metadata nesting limit exceeded");
@@ -54,7 +63,7 @@ Json native(nb::handle obj, unsigned depth = 0) {
         for (auto [k, v] : nb::borrow<nb::dict>(obj)) {
             if (!nb::isinstance<nb::str>(k))
                 throw nb::type_error("expected string key");
-            d[nb::cast<std::string>(k)] = native(v, depth + 1);
+            d[metadata_text(k)] = native(v, depth + 1);
         }
         return d;
     }
@@ -65,7 +74,7 @@ Json native(nb::handle obj, unsigned depth = 0) {
         return a;
     }
     if (nb::isinstance<nb::str>(obj))
-        return nb::cast<std::string>(obj);
+        return metadata_text(obj);
     if (nb::isinstance<nb::bytes>(obj)) {
         const auto s = view(nb::borrow<nb::bytes>(obj));
         return Json::binary(Bytes(s.begin(), s.end()));
@@ -153,8 +162,7 @@ nb::tuple file_info(const Node* node) {
                           as_bytes(node->sha()));
 }
 
-nb::object content(const Index& index, View path) {
-    auto node = index.find(path);
+nb::object content(const Node* node) {
     if (!node)
         return nb::none();
     if (node->kind != Kind::File)
@@ -162,31 +170,63 @@ nb::object content(const Index& index, View path) {
     return file_info(node);
 }
 
-nb::list blocks(const Index& index) {
-    std::vector<const Node*> ordered;
-    index.visit("", true, [&](const Entry& e) {
-        if (e.node.kind == Kind::File)
-            ordered.push_back(&e.node);
-    });
-    auto order = [](const Node* a, const Node* b) { return a->start < b->start; };
-    if (!std::is_sorted(ordered.begin(), ordered.end(), order))
-        std::sort(ordered.begin(), ordered.end(), order);
-    nb::list result;
-    for (auto node : ordered)
-        result.append(file_info(node));
-    return result;
+void prefetch(const Index& index, View path, bool recursive, nb::callable load) {
+    const auto* node = index.find(path);
+    if (!node || !node->directory())
+        return;
+    auto supply = [&](const Node& page, Size first, Size stop) {
+        auto raw =
+            nb::cast<nb::bytes>(load(page.start, page.end, as_bytes(page.sha()), first, stop));
+        index.supply(page.start, page.end, page.sha(), view(raw));
+    };
+    while (index.pending(*node, recursive, supply)) {
+        // Loading one level can reveal another set of adjacent page references.
+    }
 }
 
-nb::list files(const Index& index) {
+size_t scan(const Index& index, Size limit, nb::callable verify) {
+    size_t count = 0;
+    index.visit_blocks([&](const Blocks& blocks) {
+        count = blocks.size();
+        for (size_t i = 0; i < count;) {
+            auto start = blocks[i]->start, end = blocks[i]->end;
+            auto stop = i + 1;
+            if (end - start <= limit) {
+                // Adjacent or overlapping extents have no gap to skip. Even
+                // shared extents are verified separately for each descriptor.
+                while (stop < count && blocks[stop]->start <= end &&
+                       blocks[stop]->end - start <= limit) {
+                    end = std::max(end, blocks[stop]->end);
+                    ++stop;
+                }
+            }
+            // Bound Python object allocation independently of the I/O window.
+            while (i < stop) {
+                nb::list batch;
+                auto next = std::min(i + 8192, stop);
+                for (; i < next; ++i)
+                    batch.append(file_info(blocks[i]));
+                verify(start, end, batch);
+            }
+        }
+    });
+    return count;
+}
+
+// Record each mount's insertion point in the result. Python can then invoke
+// the caller's resolvers outside the native traversal, in directory order.
+nb::list files(const Index& index, nb::list* mounts = nullptr) {
     nb::list results;
     index.visit("", true, [&](const Entry& e) {
         if (e.node.listed_file())
             results.append(nb::cast(e.path));
+        else if (mounts && e.node.kind == Kind::Mount)
+            mounts->append(nb::make_tuple(nb::len(results), e.path, python(e.node.extra)));
     });
     return results;
 }
 
-nb::dict resolve_tree(const Index& index) {
+nb::dict resolve_tree(const Index& index, nb::list* mounts = nullptr) {
     Fields fields;
     std::vector<nb::dict> dirs(1);
     index.visit("", true, [&](const Entry& e) {
@@ -196,8 +236,11 @@ nb::dict resolve_tree(const Index& index) {
             nb::dict child;
             dirs.back()[key] = child;
             dirs.push_back(std::move(child));
-        } else
+        } else {
             dirs.back()[key] = describe(e.node, fields);
+            if (mounts && e.node.kind == Kind::Mount)
+                mounts->append(nb::make_tuple(e.path, dirs.back(), key));
+        }
     });
     return dirs.front();
 }
@@ -280,11 +323,28 @@ NB_MODULE(_core, m) {
                      return nb::none();
                  return describe(*node, *fields);
              })
-        .def("content", &content)
+        .def("content", [](const Index& index, View path) { return content(index.find(path)); })
+        .def("locate",
+             [](const Index& index, View path) {
+                 View rest;
+                 const auto* node = index.find(path, &rest);
+                 return nb::make_tuple(content(node), rest);
+             })
+        .def("prefetch", &prefetch)
         .def("repack", &repack)
-        .def("files", &files)
-        .def("blocks", &blocks)
-        .def("resolve_tree", &resolve_tree)
+        .def("files", [](const Index& index) { return files(index); })
+        .def("files_and_mounts",
+             [](const Index& index) {
+                 nb::list mounts;
+                 return nb::make_tuple(files(index, &mounts), mounts);
+             })
+        .def("scan", &scan)
+        .def("resolve_tree", [](const Index& index) { return resolve_tree(index); })
+        .def("tree_and_mounts",
+             [](const Index& index) {
+                 nb::list mounts;
+                 return nb::make_tuple(resolve_tree(index, &mounts), mounts);
+             })
         .def("put_blob", &put_blob, nb::arg(), nb::arg(), nb::arg(), nb::arg(), nb::arg(),
              nb::arg(), nb::arg().none())
         .def("list", &list_entries)

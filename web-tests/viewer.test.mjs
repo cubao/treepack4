@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import { mountViewer, defineViewer, decodeGeobuf } from "@cubao/treepack4-viewer";
 import "@cubao/treepack4-viewer/element";
 import { legacy } from "./vectors.mjs";
-import { fuzzy, linkTarget, initialFile } from "../viewer/dist/paths.js";
+import { archiveURL, fuzzy, linkTarget, initialFile, matchRanges } from "../viewer/dist/paths.js";
 import { hashState, writeHash, acquire } from "../viewer/dist/navigation.js";
+import { Opening } from "../viewer/dist/opening.js";
+import { FileSelection } from "../viewer/dist/selection.js";
 import { delimited, format, hexLines } from "../viewer/dist/data.js";
 import { arrayPreview } from "../viewer/dist/arrays.js";
 import { differences, merged } from "../viewer/dist/compare.js";
@@ -18,6 +20,65 @@ test("both viewer entries are safe to import while server rendering", () => {
   assert.equal(globalThis.document, undefined);
   defineViewer();
 });
+
+test("byte pages use direct raw extents and keep a complete read separate", async () => {
+  const info = { type: "file_blob", range: [10, 19], original_size: 1 };
+  const data = Uint8Array.from({ length: 9 }, (_, i) => i);
+  let reads = 0;
+  const tree = {
+    version: 2,
+    stat: async () => info,
+    readFile: async () => {
+      reads++;
+      return data;
+    },
+    readRange: async (_, a, b) => data.slice(a, b),
+  };
+  const select = async (options = {}, desc = info, limit = 4) => {
+    const file = new FileSelection("direct");
+    await file.load({ ...tree, ...options }, desc, () => true, limit);
+    return file;
+  };
+  const partial = await select();
+  assert.equal(partial.pages.length, 9);
+  assert.equal(partial.data, null);
+  assert.equal(partial.tabs[0][1], "Bytes");
+  assert.equal(reads, 0);
+  const pending = partial.full(tree);
+  assert.equal(partial.full(tree), pending);
+  assert.deepEqual(await pending, data);
+  assert.equal(reads, 1);
+  assert.equal(partial.data, null);
+  await assert.rejects(partial.full({ readFile: async () => data.slice(0, 1) }), /Incomplete/);
+  const limited = await select({ maxFileSize: 3 }, info, Infinity);
+  assert.equal(limited.pages.pageSize, 3);
+  assert.equal(limited.canLoad, false);
+  assert.deepEqual(await limited.pages.read(6, 9), data.slice(6));
+  assert.ok(hexLines(data.slice(6), 0x100000000).startsWith("100000000    06 07 08"));
+  for (const file of [
+    await select({ encrypted: true }),
+    await select({}, { ...info, compressed: true }),
+    await select({ stat: async () => null }),
+    await select({}, info, 9),
+  ]) {
+    assert.equal(file.pages, null);
+    assert.deepEqual(file.data, data);
+  }
+});
+
+test("narrow byte rows keep addresses aligned across 4 GiB and pad the final ASCII column", () => {
+  const data = new TextEncoder().encode("ABCDEFGHIJKLMNOPQ");
+  for (const width of [4, 8, 16]) {
+    const rows = hexLines(data, 0xfffffff0, width).split("\n");
+    assert.equal(rows.length, 16 / width + 1);
+    assert.ok(rows[0].startsWith("0fffffff0 "));
+    assert.ok(rows.at(-1).startsWith("100000000 "));
+    const start = rows[0].indexOf("ABCD");
+    assert.equal(rows.at(-1).indexOf("Q"), start);
+    assert.equal(rows.map((row) => row.slice(start)).join(""), "ABCDEFGHIJKLMNOPQ");
+  }
+});
+
 test("initial selection, nested fuzzy paths, URL fragment and relative links", () => {
   const files = ["README.md", "index.md", "index.html", "README.txt"].map((name) => ({
     name,
@@ -42,8 +103,8 @@ test("initial selection, nested fuzzy paths, URL fragment and relative links", (
   ])
     assert.equal(linkTarget("guide.md", url), undefined);
   const names = Array.from({ length: 200 }, (_, i) => "nested/file-" + i + ".txt");
-  assert.equal(fuzzy(names, "txt").length, 50);
-  assert.equal(fuzzy(names, "file-192")[0], "nested/file-192.txt");
+  assert.equal(fuzzy(names, "txt").paths.length, 50);
+  assert.equal(fuzzy(names, "file-192").paths[0], "nested/file-192.txt");
   const state = hashState(
     "#treepack=a%2Bb%3Fx%3D1%26y%3D2&path=src%2F%2B%20a&highlight=1,2,3,4&preview=false&toc=1&review=0",
   );
@@ -190,4 +251,63 @@ test("credential provider consulted for exact source and role, injected Range di
     ),
     (e) => e.message.includes("access") && !e.message.includes("private"),
   );
+});
+
+test("path search counts all hits, keeps a bounded stable ranking and handles Unicode", () => {
+  const paths = Array.from(
+    { length: 1000 },
+    (_, i) => "folder/file-" + String(i).padStart(4, "0") + ".txt",
+  );
+  const descending = paths.slice().reverse();
+  assert.deepEqual(fuzzy(descending, "TXT"), { paths: paths.slice(0, 50), count: 1000 });
+  assert.deepEqual(fuzzy(descending, " "), { paths: descending.slice(0, 50), count: 1000 });
+  assert.deepEqual(fuzzy(descending, "xyz"), { paths: [], count: 0 });
+  const ties = ["文/A.txt", "文/a.txt", "文/a.TXT"];
+  assert.deepEqual(fuzzy(ties, "文a").paths, ties);
+  assert.deepEqual(fuzzy(["X/📁.txt", "🚲.txt", "📁.txt"], "📁t").paths, ["📁.txt", "X/📁.txt"]);
+  assert.equal(fuzzy([...paths, "txt"], "txt").paths[0], "txt");
+  assert.deepEqual(matchRanges("文/📁.md", "文/📁m"), [
+    [0, 4],
+    [5, 6],
+  ]);
+  assert.deepEqual(matchRanges("İ.md", "md"), [[2, 4]]);
+  assert.deepEqual(matchRanges("İ.md", "\u0307"), [[0, 1]]);
+  assert.deepEqual(matchRanges("İ/📁.MD", "i📁md"), [
+    [0, 1],
+    [2, 4],
+    [5, 7],
+  ]);
+  assert.deepEqual(matchRanges("aİİ.📁", "ii"), [[1, 3]]);
+  assert.deepEqual(matchRanges("İ.md", "ix"), []);
+});
+
+test("an empty or unsupported address cannot be opened from the finder", () => {
+  assert.throws(() => archiveURL("treepack="));
+  assert.throws(() => archiveURL("https://demo.example/#treepack=data%3Atext"));
+  assert.equal(archiveURL("treepack=https%3A%2F%2Fdemo.example%2Fa"), "https://demo.example/a");
+});
+
+test("a cancelled opening releases only newly acquired readers", async () => {
+  const initial = new Opening([], {}, false, assert.fail);
+  const active = await initial.open(legacy.browse, {}, "view");
+  initial.commit(active);
+  const next = new Opening([active], {}, true, assert.fail);
+  assert.equal(await next.open(active.source, {}, "left"), active);
+  const temporary = await next.open(legacy.browse.slice(), {}, "right");
+  next.cancel();
+  await assert.rejects(temporary.tree.listDir(), /closed/i);
+  await assert.rejects(next.open(active.source, {}, "view"), { name: "AbortError" });
+  assert.ok((await active.tree.listDir()).length);
+
+  const replacement = new Opening([active], {}, false, assert.fail);
+  const borrowed = {
+    listDir() {
+      return [];
+    },
+    close: assert.fail,
+  };
+  const chosen = await replacement.open(borrowed, {}, "view");
+  replacement.commit(chosen);
+  await assert.rejects(active.tree.listDir(), /closed/i);
+  chosen.release();
 });

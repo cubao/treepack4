@@ -32,6 +32,17 @@ auto& select(T& dir, View key) {
     require(it != dir.children.begin(), "missing initial page bound");
     return std::prev(it)->second;
 }
+
+template <typename T>
+void order_blocks(std::vector<T*>& blocks) {
+    // Empty files share their start with the next payload. Put them first
+    // so they never break a contiguous read, regardless of path order.
+    auto order = [](const Node* a, const Node* b) {
+        return a->start == b->start ? a->end < b->end : a->start < b->start;
+    };
+    if (!std::is_sorted(blocks.begin(), blocks.end(), order))
+        std::sort(blocks.begin(), blocks.end(), order);
+}
 } // namespace
 
 const char* label(Kind kind) {
@@ -201,17 +212,65 @@ const Node& Index::resolve(const Node& node) const {
     return supply(node.start, node.end, node.sha(), raw);
 }
 
+std::size_t Index::pending(const Node& input, bool recursive, const RequestPage& request) const {
+    Borrow borrow(active_);
+    Blocks pages;
+    Size budget = max_items;
+    // A shallow listing follows shards of this directory only. Stop at the
+    // first missing page on each branch, then repeat after it is supplied.
+    auto collect = [&](auto& self, const Node& ref, unsigned depth) -> void {
+        require(depth <= max_depth * 2 && budget-- > 0, "directory traversal limit exceeded");
+        auto* node = ref.kind == Kind::Page ? cached(ref) : &ref;
+        if (!node) {
+            pages.push_back(&ref);
+            return;
+        }
+        if (node->kind == Kind::Pages || recursive)
+            for (const auto& [_, child] : node->children)
+                if (child.directory())
+                    self(self, child, depth + 1);
+    };
+    collect(collect, input, 0);
+    order_blocks(pages);
+    auto same_page = [](const Node* a, const Node* b) {
+        if (a->start != b->start || a->end != b->end)
+            return false;
+        require(a->sha() == b->sha(), "conflicting page digests");
+        return true;
+    };
+    pages.erase(std::unique(pages.begin(), pages.end(), same_page), pages.end());
+    // Old pages may border deleted data, a previous root or a footer. Only
+    // combine adjacent referenced extents, never read across a gap.
+    constexpr Size window = 1 << 20;
+    for (size_t i = 0; i < pages.size();) {
+        auto first = pages[i]->start, stop = pages[i]->end;
+        auto j = i + 1;
+        while (j < pages.size() && pages[j]->start == stop && pages[j]->end - first <= window)
+            stop = pages[j++]->end;
+        for (; i < j; ++i)
+            request(*pages[i], first, stop);
+    }
+    return pages.size();
+}
+
 // A lookup walks string views of the original path. No temporary vector of
 // components or Python dictionary is needed for a file read.
-const Node* Index::find(View path) const {
+const Node* Index::find(View path, View* remainder) const {
+    if (remainder)
+        *remainder = "";
     const Node* node = &record_.tree;
     unsigned depth = 0, pages = 0;
     while (!path.empty()) {
+        auto rest = path;
         auto pos = path.find('/');
         auto part = path.substr(0, pos);
         path.remove_prefix(pos == View::npos ? path.size() : pos + 1);
         if (part.empty())
             continue;
+        if (remainder && node && node->kind == Kind::Mount) {
+            *remainder = rest;
+            return node;
+        }
         require(++depth <= max_depth, "path too deep");
         if (!node)
             continue;
@@ -270,6 +329,18 @@ void Index::visit(View path, bool recursive, const Visit& emit) const {
     Size count = 0;
     traverse(*node, prefix, recursive, 0, 0, "", "", count, emit);
 }
+
+void Index::visit_blocks(const VisitBlocks& emit) const {
+    Borrow borrow(active_);
+    Blocks blocks;
+    visit("", true, [&](const Entry& e) {
+        if (e.node.kind == Kind::File)
+            blocks.push_back(&e.node);
+    });
+    order_blocks(blocks);
+    emit(blocks);
+}
+
 void Index::set_meta(Json meta) {
     check_idle();
     if (!meta.is_object())
@@ -390,11 +461,7 @@ void Index::repack(Index& dest, const Copy& transfer, const MissingSize& missing
         }
         blocks.push_back(&n);
     });
-    auto order = [](const Node* a, const Node* b) {
-        return a->start == b->start ? a->end < b->end : a->start < b->start;
-    };
-    if (!std::is_sorted(blocks.begin(), blocks.end(), order))
-        std::sort(blocks.begin(), blocks.end(), order);
+    order_blocks(blocks);
     std::vector<Node*> batch;
     Size pos = header_size;
     for (size_t i = 0; i < blocks.size();) {

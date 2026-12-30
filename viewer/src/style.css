@@ -554,6 +554,10 @@
   color: var(--muted);
   overflow-wrap: anywhere;
 }
+.tp .recovery {
+  flex-wrap: wrap;
+  justify-content: center;
+}
 .tp .welcome h2 {
   font-size: 23px;
   font-weight: 640;
@@ -1037,6 +1041,25 @@
 .tp .compare-bar > span {
   margin-right: auto;
 }
+.tp .hex-bar {
+  flex-wrap: wrap;
+  font-variant-numeric: tabular-nums;
+}
+.tp .hex-page {
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 3px;
+  background: var(--raised);
+  text-align: right;
+}
+.tp .hex-bar .subtle {
+  color: var(--accent);
+}
+.tp.compact .hex-bar > .row {
+  order: 1;
+  flex: 1 0 100%;
+  justify-content: center;
+}
 .tp :is(.code-bar, .compare-bar) select {
   padding: 4px 6px;
 }
@@ -1053,6 +1076,14 @@
   line-height: 1.6;
   font-size: 13px;
   padding: 18px;
+}
+.tp .hex-cell {
+  display: block;
+  width: 1ch;
+  height: 0;
+}
+.tp.compact .hex {
+  padding-inline: 12px;
 }
 .tp .diff-names,
 .tp .diff-images {
@@ -1348,6 +1379,18 @@
   outline: 0;
   background: var(--raised);
 }
+.tp .close-search {
+  color: var(--muted);
+  min-width: 32px;
+  height: 32px;
+}
+.tp .close-search span {
+  display: none;
+}
+.tp .close-search:hover kbd {
+  color: var(--accent);
+  border-color: currentColor;
+}
 .tp .results {
   min-height: 80px;
   overflow: auto;
@@ -1369,6 +1412,11 @@
   font-size: 12px;
   margin-left: auto;
 }
+.tp .match mark {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-radius: 2px;
+}
 .tp .match.current {
   background: var(--tint);
   color: var(--accent);
@@ -1379,11 +1427,34 @@
 }
 .tp .search-foot {
   padding: 10px 18px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
   white-space: pre-wrap;
   background: var(--soft);
   color: var(--muted);
   font-size: 12px;
   border-top: 1px solid var(--border);
+}
+.tp .match-count {
+  margin-left: auto;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 520px) {
+  .tp .close-search kbd,
+  .tp .search-foot > :first-child {
+    display: none;
+  }
+  .tp .close-search span {
+    display: block;
+    color: var(--accent);
+    font-size: 14px;
+    font-weight: 560;
+  }
+  .tp .search-foot:has(.match-count:empty) {
+    display: none;
+  }
 }
 .tp.compact .topbar {
   height: 53px;

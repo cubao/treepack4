@@ -22,6 +22,8 @@ export interface LoadOptions {
   passcode?: string;
 }
 export interface ViewerOptions extends LoadOptions {
+  /** Show byte pages before loading a larger, directly readable file. Default 32 MiB. */
+  autoLoadLimit?: number;
   source?: ViewerSource;
   compareWith?: ViewerSource;
   right?: LoadOptions;

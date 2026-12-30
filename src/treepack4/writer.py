@@ -8,7 +8,7 @@ import shutil
 import stat
 import sys
 import tempfile
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from . import _core
@@ -115,17 +115,41 @@ class Writer:
         self._active()
         if not isinstance(stored, bytes):
             raise TypeError("stored data must be bytes")
+        self._append_blob(path, stored, compressed, original_size, attributes)
+
+    def _append_blob(self, path, stored, compressed, original_size, attributes):
+        """Register the descriptor only after every source and write check succeeds."""
         start = self._pos()
-        self._stream.write(stored)
-        self._index.put_blob(
-            path,
-            start,
-            start + len(stored),
-            compressed,
-            original_size,
-            hashlib.sha256(stored).digest(),
-            attributes,
-        )
+        try:
+            if isinstance(stored, bytes):
+                written = len(stored)
+                if self._stream.write(stored) != written:
+                    raise OSError("short write to staging file")
+                sha = hashlib.sha256(stored)
+            else:
+                # Only uncompressed, unencrypted disk imports stream chunks.
+                written = 0
+                sha = hashlib.sha256()
+                for chunk in stored:
+                    if self._stream.write(chunk) != len(chunk):
+                        raise OSError("short write to staging file")
+                    written += len(chunk)
+                    sha.update(chunk)
+                if written != original_size:
+                    raise ConflictError("file size changed during packing")
+            self._index.put_blob(
+                path, start, start + written, compressed, original_size, sha.digest(), attributes
+            )
+        except BaseException:
+            # A caller may catch an invalid path or attribute and keep writing.
+            # Never include rejected payloads in a later successful commit.
+            try:
+                self._stream.seek(start - self._base)
+                self._stream.truncate()
+            except BaseException:
+                self._done = True
+                raise
+            raise
 
     def put(self, path, data: bytes, *, compress: bool | None = None, attributes=None):
         """Write bytes. By default keep a compressed frame only when it saves space."""
@@ -141,13 +165,8 @@ class Writer:
             if compress or len(candidate) < len(data):
                 compressed = True
                 payload = candidate
-        self.put_stored(
-            path,
-            self._crypto.seal(payload, b"treepack-v4-file"),
-            compressed=compressed,
-            original_size=len(data),
-            attributes=attributes,
-        )
+        stored = self._crypto.seal(payload, b"treepack-v4-file")
+        self._append_blob(path, stored, compressed, len(data), attributes)
 
     def put_file(self, path, source, *, compress=None, attributes=None):
         self._active()
@@ -155,22 +174,32 @@ class Writer:
             before = os.fstat(inp.fileno())
             if not stat.S_ISREG(before.st_mode):
                 raise ValueError("expected a regular file")
-            if not self._crypto.info and (
-                compress is False or (compress is None and before.st_size > 64 << 20)
-            ):
-                start = self._pos()
-                sha = hashlib.sha256()
-                while chunk := inp.read(COPY_CHUNK):
-                    self._stream.write(chunk)
-                    sha.update(chunk)
-                self._index.put_blob(
-                    path, start, self._pos(), False, before.st_size, sha.digest(), attributes
-                )
+
+            def read_chunks(chunk_size):
+                if chunk_size is None:
+                    yield inp.read()
+                else:
+                    yield from iter(lambda: inp.read(chunk_size), b"")
+                after = os.fstat(inp.fileno())
+                if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+                    raise ConflictError("file changed during packing")
+
+            self._put_disk_file(path, before.st_size, read_chunks, compress, attributes)
+
+    def _put_disk_file(self, path, size, read_chunks, compress, attributes=None):
+        """Choose the encoding here. The caller owns opening and checking the source."""
+        self._active()
+        stream = not self._crypto.info and (
+            compress is False or (compress is None and size > 64 << 20)
+        )
+        with closing(read_chunks(COPY_CHUNK if stream else None)) as chunks:
+            if stream:
+                self._append_blob(path, chunks, False, size, attributes)
             else:
-                self.put(path, inp.read(), compress=compress, attributes=attributes)
-            after = os.fstat(inp.fileno())
-            if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
-                raise ConflictError("file changed during packing")
+                data = b"".join(chunks)
+                if len(data) != size:
+                    raise ConflictError("file size changed during packing")
+                self.put(path, data, compress=compress, attributes=attributes)
 
     def mkdir(self, path):
         self._active()
@@ -363,8 +392,8 @@ def _copy_tree(reader, writer):
             write(buf)
         return missing
 
-    with reader._pages.scan():
-        reader._ensure().repack(
+    with reader._scan() as index:
+        index.repack(
             writer._index,
             transfer,
             lambda path: _original_size(reader, path, reader.stat(path)),

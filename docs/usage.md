@@ -32,7 +32,9 @@ with Reader("browse.treepack") as r:
 
 查已知的文件时直接用 `stat("src/a.txt")` 或 `read_file("src/a.txt")`。索引按目录分层，先查 `src`，再查 `a.txt`。小目录可以内联，较大的目录按名字范围分页。`list_dir("src")` 枚举这一层。只要路径时用 `r.files`，它会拼出完整路径，跳过内联值和子归档挂载点。需要属性时再用 `resolve_tree()`。
 
-首次访问元数据时选定提交。读取器缓存解码后的目录页。`files`、`walk()` 和 `resolve_tree()` 展开整树时会合并读取相邻目录页。顺序读取本地小文件时还会预读相邻字节。`clear_cache()` 清除目录页、预读和最近一次小文件的缓存，保留选定的根。在读取调用返回后清理缓存。若在目录页读取回调中调用 `clear_cache()`，读取器会抛出 `RuntimeError`，保护正在遍历的目录。工作文件有新提交时重新创建读取器。
+首次访问元数据时选定提交。若要在编辑前固定工作文件的快照，先读取 `base = r.commit`，再用 `edit(path, expected_commit=base)` 追加。原读取器仍能看到旧内容。查看新提交需重新创建读取器。
+
+读取器缓存解码后的目录页。`files`、`walk()` 和 `resolve_tree()` 展开整树时会合并读取相邻目录页。顺序读取本地小文件时还会预读相邻字节。`clear_cache()` 清除目录页、预读和最近一次小文件的缓存，保留选定的根。在读取调用返回后清理缓存。若在加载目录页或 `verify()` 校验文件的区间回调中调用 `clear_cache()`，读取器会抛出 `RuntimeError`，保护正在遍历的索引。
 
 `page_size` 控制写出时单页目录索引的目标大小，按压缩前的字节计，默认 **8 KiB**。页面大小没有固定对齐要求，单个大条目可能超过预算。频繁修改小文件可以试 `page_size=4096`，远程访问时可适当增大以减少请求次数。`create`、`pack`、`edit`、`squash` 和 `checkout` 接受 512 B 至 16 MiB 的预算。这个参数不改变文件块的大小或编码方式。
 
@@ -55,7 +57,9 @@ with Reader("child.treepack") as child, Reader(
     tree = parent.resolve_tree(resolve_refs=True)
 ```
 
-`ref_resolver` 返回子读取器，生命周期由调用方管理。`external_resolver` 返回单个文件的字节。`files` 和 `refs` 只枚举当前归档。要求展开整树时，缺失解析器、循环或过深的跨包挂载会抛 `ResolutionError`。按路径查不到目标时返回 `None`。`squash` 保留外部标识，不下载目标。
+`ref_resolver` 返回子读取器，生命周期由调用方管理。`external_resolver` 返回 `bytes` 或 `None`。`files` 和 `refs` 只枚举当前归档。要求展开整树时，缺失解析器、循环或过深的跨包挂载会抛 `ResolutionError`。按路径查不到目标时返回 `None`。`squash` 保留外部标识，不下载目标。
+
+`max_file_size` 约束文件读取返回的字节数，包括内联值和未跟随的链接目标编码为 UTF-8 后的长度。跨包读取取沿途读取器设置的最小值，直接读取子包仍用它自己的上限。外部解析器的返回值也会检查，解析器自身应限制下载量。
 
 ## 本地工作文件与整理
 
@@ -86,6 +90,7 @@ with Reader("final.treepack") as final:
 - `put` 接受字节，`put_file` 接受磁盘路径。自动压缩从 64 字节开始尝试，帧更小时才选用。按磁盘文件导入时，未加密且大于 64 MiB 的文件默认分段原样写入。`compress=False` 总是原样存储，`compress=True` 强制压缩。加密及强制压缩路径需要为单个文件分配内存。
 - `mkdir` 保留空目录。`move` 复用原文件块，目标不得存在。`remove` 删除非空目录时须带 `recursive=True`。`set_meta` 整体替换用户映射。`value`、`symlink`、`mount`、`external` 分别写内联字符串、链接、子包引用和包外文件引用。
 - 每次 `edit` 按调用顺序暂存一批操作。正常离开上下文后发布一次追加，`writer.commit` 此时才可用。操作失败时让异常退出上下文。提交时校验工作文件身份和基准，若另一写入者已先提交，抛 `ConflictError`。重新读取后由上层决定如何合并。
+- `put`、`put_file`、`put_stored` 会在源文件检查和写入成功后才登记文件块。若在事务内捕获了路径冲突、属性无效或写入失败等异常，这次失败写入的字节会从暂存文件截掉。若无法截回，事务会关闭，不能继续发布。
 - 工作文件只追加，旧内容和删除项仍可能在历史区间。一次新建事务内反复覆盖后也可能留下不可达块。**分享和按内容寻址前用 `squash` 导出到新路径。** 默认合并读取连续的有效区间，原样复制文件块，重新组织元数据。显式 `level=9` 等参数才会逐文件解码重压。
 - 新导出会重新生成随机文件标识。`commit` 用于选定基准，存储系统的内容地址应根据最终整个文件计算。同一棵树的两次导出可能有不同的字节和内容地址。
 
@@ -111,6 +116,8 @@ with Reader("sealed.treepack", passcode=secret) as r:
 
 ### 命令行
 
+`treepack4 --version` 显示安装的包版本，`treepack4 info` 显示归档的格式版本。运行 `treepack4 patch --help` 可查看每个操作的参数和执行顺序。
+
 ```sh
 treepack4 pack ./project original.treepack
 treepack4 checkout original.treepack draft.tp4
@@ -118,11 +125,20 @@ treepack4 patch draft.tp4 --put src/a.txt ./updated.txt --mkdir tmp --remove tmp
 treepack4 info draft.tp4
 treepack4 squash draft.tp4 release.treepack
 treepack4 ls release.treepack src
+treepack4 ls release.treepack src --json
 treepack4 cat release.treepack src/a.txt
 treepack4 verify release.treepack
 ```
 
 `pack --work` 直接创建工作文件。`pack --encrypt` 加密写出，未设 `TREEPACK4_PASSCODE` 时提示输入。其他命令可添加 `--ask-passcode` 或从该环境变量读取。口令不作为命令行参数传入。`patch --base HASH` 要求给定的基准提交，`--recursive` 允许移除非空目录。`squash --level N` 强制重压。`info` 和 `recover` 输出 JSON，`cat` 原样写二进制标准输出。
+
+`pack --meta` 和 `patch --meta` 接受一个 JSON 对象。各层对象中的键都要唯一，浮点数必须有限。遇到重复键、`NaN` 或溢出为无穷大的数字时，命令以参数错误退出，保留原工作文件。
+
+`cat release.treepack src/a.txt --range 0:4` 取解码后的前四个字节，终点不计入结果，越界会报错。偏移按字节计算，可能截断 UTF-8 字符。普通未压缩、未加密的文件可局部读取，局部读取不校验整文件摘要。压缩或加密的文件需要完整解码再切片。HTTP 归档也可用此参数，打开时仍会预读文件尾部的索引区域。live 服务使用 `treepack4 cat --live "$URL" src/a.txt --range 0:4`。
+
+`ls` 默认每行输出类型、制表符和名称。若标准输出的编码无法表示某个名称，该名称会显示为带引号的 JSON 字符串。脚本可以用 `ls --json` 获取形如 `[{"name": "a.txt", "type": "file_blob"}]` 的数组，保留名称中的制表符和换行符，空目录返回 `[]`。
+
+退出码成功为 0，读取或写入失败为 1，参数解析错误为 2。默认对空目录执行 `ls` 和对空文件执行 `cat` 都会成功且无输出。路径不存在、对文件执行 `ls` 或对目录执行 `cat` 时，命令返回 1，把原因写入标准错误。Python 的 `Reader.list_dir()` 仍对缺失路径返回空列表。
 
 ### 异常恢复
 
@@ -148,6 +164,8 @@ try:
 except SourceChanged:
     print("目录已经变化，请重新打开")
 ```
+
+`LiveReader` 默认每次最多读取 512 MiB 文件内容，可用 `max_file_size` 按字节调整。更大的文件可以分段调用 `read_range(path, start, end)`，上限只约束本次的字节数。每个会话、目录或描述符的 JSON 响应上限为 32 MiB。没有 `Content-Length` 的响应也受这些限制。
 
 无需网络时用 `Folder(directory)` 直接按层访问，或用 `v = VirtualArchive(directory)` 和 `Reader(v, size=v.size)` 读取虚拟归档。`serve(directory, mode="live")` 返回已绑定的服务器对象，访问地址为 `server.url`，在上下文中调用 `server.serve_forever()` 开始处理请求。
 

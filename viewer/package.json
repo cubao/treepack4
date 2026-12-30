@@ -1,6 +1,6 @@
 {
   "name": "@cubao/treepack4-viewer",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "homepage": "https://github.com/cubao/treepack4/tree/dev/viewer#readme",
   "description": "A framework-independent TreePack archive browser, previewer and file comparison component",
   "type": "module",
@@ -28,7 +28,7 @@
     "build": "node assemble.mjs && tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@cubao/treepack4": "^0.1.1",
+    "@cubao/treepack4": "^0.2.0",
     "@msgpack/msgpack": "^3.1.3",
     "diff": "^8.0.3",
     "dompurify": "^3.3.1",

@@ -52,6 +52,10 @@ HTTP uses byte ranges, checks response boundaries and pins an observed strong ET
 
 `openLive(url)` connects to the Python `treepack4 serve DIRECTORY --mode live` endpoint. It implements the same `Tree` listing, stat, file and range operations. An observed filesystem change invalidates the session with `SourceChanged`. Open a new reader to start a fresh session. Use ordinary `open(url)` for `--mode range`.
 
+Both readers expose the configured byte limit as `reader.maxFileSize`. This includes the UTF-8 bytes of inline values and unfollowed symlinks. Reading through mounts uses the smallest limit along the path. The reader checks the size of external results when they arrive. Resolvers should also limit their own downloads.
+
+For larger live files and uncompressed, unencrypted archive members, use `readRange(path, start, end)` to read up to that many bytes at a time. A partial read cannot verify a whole-file checksum. Compressed and encrypted members must fit the limit after decoding.
+
 ## Create, append and export
 
 ```js

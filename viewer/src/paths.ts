@@ -19,9 +19,13 @@ export function fromURL(value: string) {
 }
 export function archiveURL(value: string) {
   const text = value.trim();
-  if (text.startsWith("treepack=")) return new URLSearchParams(text).get("treepack")!;
-  const url = fromURL(text);
-  return new URLSearchParams(url.hash.slice(1)).get("treepack") ?? text;
+  const params = new URLSearchParams(
+    text.startsWith("treepack=") ? text : fromURL(text).hash.slice(1),
+  );
+  const address = params.get("treepack") ?? text;
+  if (!address.trim()) throw new Error("Enter an archive URL.");
+  fromURL(address);
+  return address;
 }
 /** Package-relative link. Reject protocols, network paths, root escapes and invalid escapes. */
 export function linkTarget(current: string, href: string) {
@@ -70,31 +74,80 @@ export function initialFile(entries: Entry[]) {
       ? candidates[0].name
       : "";
 }
+const resultLimit = 50;
+
+function appendSpan(spans: [number, number][], start: number, end: number) {
+  const last = spans.at(-1);
+  if (last && last[1] === start) last[1] = end;
+  else spans.push([start, end]);
+}
+
+function rank(text: string, needle: string, spans?: [number, number][]) {
+  let score = -text.length / 10,
+    pos = -1,
+    slash = -1;
+  for (const c of needle) {
+    const next = text.indexOf(c, pos + 1);
+    if (next < 0) return -Infinity;
+    if (pos === -1) slash = text.lastIndexOf("/");
+    score += next === pos + 1 ? 10 : 1;
+    if (next === 0 || "/_-.".includes(text[next - 1])) score += 8;
+    if (next > slash) score += 3;
+    pos = next + c.length - 1;
+    if (spans) appendSpan(spans, next, pos + 1);
+  }
+  return score;
+}
+
+/** Only displayed paths need offsets. Lowercasing can expand one character
+ * into several (e.g. İ), so map matches back to complete original characters. */
+export function matchRanges(path: string, query: string) {
+  const text = path.toLowerCase();
+  const spans: [number, number][] = [];
+  if (!Number.isFinite(rank(text, query.trim().toLowerCase(), spans))) return [];
+  if (text.length === path.length) return spans;
+  const original: [number, number][] = [];
+  let offset = 0,
+    lower = 0,
+    i = 0;
+  for (const char of path) {
+    if (i === spans.length) break;
+    lower += char.toLowerCase().length;
+    if (spans[i][0] < lower) appendSpan(original, offset, offset + char.length);
+    while (i < spans.length && spans[i][1] <= lower) i++;
+    offset += char.length;
+  }
+  return original;
+}
+
+type Match = { path: string; score: number };
+function before(path: string, score: number, other: Match) {
+  return score > other.score || (score === other.score && collator.compare(path, other.path) < 0);
+}
+
+/** Keep just the first page. Insert after ties to preserve the original
+ * ordering even when the numeric, case-insensitive collator returns zero. */
 export function fuzzy(files: readonly string[], query: string) {
   const needle = query.trim().toLowerCase();
-  if (!needle) return files.slice(0, 50);
-  const matches: { path: string; rank: number }[] = [];
+  if (!needle) return { paths: files.slice(0, resultLimit), count: files.length };
+  const matches: Match[] = [];
+  let count = 0;
   for (const path of files) {
-    const text = path.toLowerCase();
-    let score = -text.length / 10,
-      pos = -1;
-    for (const c of needle) {
-      const next = text.indexOf(c, pos + 1);
-      if (next < 0) {
-        score = -Infinity;
-        break;
-      }
-      score += next === pos + 1 ? 10 : 1;
-      if (next === 0 || "/_-.".includes(text[next - 1])) score += 8;
-      if (next > text.lastIndexOf("/")) score += 3;
-      pos = next + c.length - 1;
+    const score = rank(path.toLowerCase(), needle);
+    if (!Number.isFinite(score)) continue;
+    count++;
+    if (matches.length === resultLimit && !before(path, score, matches[resultLimit - 1])) continue;
+    let lo = 0,
+      hi = matches.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (before(path, score, matches[mid])) hi = mid;
+      else lo = mid + 1;
     }
-    if (Number.isFinite(score)) matches.push({ path, rank: score });
+    matches.splice(lo, 0, { path, score });
+    if (matches.length > resultLimit) matches.pop();
   }
-  return matches
-    .sort((a, b) => b.rank - a.rank || collator.compare(a.path, b.path))
-    .slice(0, 50)
-    .map((m) => m.path);
+  return { paths: matches.map((m) => m.path), count };
 }
 export function version(tree: Tree) {
   return tree.version === "live" ? "Live" : "v" + tree.version + (tree.isWork ? " · Work" : "");

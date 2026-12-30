@@ -11,6 +11,7 @@ from urllib.request import Request, urlopen
 import pytest
 
 import treepack4 as tp
+from treepack4 import cli
 
 
 @pytest.fixture
@@ -41,7 +42,8 @@ def running(folder, mode="range", **kwargs):
             assert not thread.is_alive()
 
 
-def test_virtual_range_slicing(folder, monkeypatch):
+@pytest.fixture
+def folder_reads(monkeypatch):
     calls = []
     original = tp.Folder.read_range
 
@@ -50,6 +52,25 @@ def test_virtual_range_slicing(folder, monkeypatch):
         return original(self, path, start, end)
 
     monkeypatch.setattr(tp.Folder, "read_range", track)
+    return calls
+
+
+@pytest.mark.parametrize("mode", ["live", "range"])
+def test_cli_remote_range(folder, mode, capsysbinary, monkeypatch, folder_reads):
+    # Keep the target outside the HTTP reader's 8 KiB root prefetch.
+    (folder / "src" / "z").write_bytes(bytes(8192))
+    monkeypatch.delenv("TREEPACK4_PASSCODE", raising=False)
+    with running(folder, mode) as server:
+        flags = ["--live"] if mode == "live" else []
+        assert cli.main(["cat", server.url, "src/a.txt", "--range", "1:4", *flags]) == 0
+        assert capsysbinary.readouterr().out == b"lph"
+        assert [read for read in folder_reads if read[0] != "src/z"] == [("src/a.txt", 1, 4)]
+        assert cli.main(["ls", server.url, "empty", "--json", *flags]) == 0
+        assert capsysbinary.readouterr().out.strip() == b"[]"
+
+
+def test_virtual_range_slicing(folder, folder_reads):
+    calls = folder_reads
     v = tp.VirtualArchive(folder)
     assert calls == []
     with tp.Reader(v, size=v.size) as r:
@@ -208,6 +229,51 @@ def test_direct_links_and_pack(folder, tmp_path):
         (folder / "src" / "a.txt").write_bytes(b"different")
         with pytest.raises(tp.SourceChanged):
             client.read_file("src/a.txt")
+
+
+def test_pack_streams_from_one_handle_and_matches_put_file(folder, tmp_path, monkeypatch):
+    source = folder / "src" / "large"
+    payload = bytes(range(256)) * 8193
+    source.write_bytes(payload)
+    opened = []
+    original = os.open
+
+    def track(path, *args, **kwargs):
+        if os.path.basename(path) == source.name:
+            opened.append(path)
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", track)
+    archive = tmp_path / "archive"
+    tp.pack(folder, archive, compress=False)
+    assert len(opened) == 1
+    other = tmp_path / "other"
+    with tp.create(other) as writer:
+        writer.put_file("copy", source, compress=False, attributes={"tag": "disk"})
+    with tp.Reader(archive) as packed, tp.Reader(other) as direct:
+        assert packed.verify() == 5 and direct.verify() == 1
+        assert packed.read_file("src/zero") == b""
+        assert packed.read_stored("src/large") == direct.read_stored("copy") == payload
+        assert packed.stat("src/large")["stored_sha256"] == direct.stat("copy")["stored_sha256"]
+        assert direct.stat("copy")["tag"] == "disk"
+
+
+def test_pack_rechecks_open_handle_before_publishing(folder, tmp_path, monkeypatch):
+    source = folder / "src" / "large"
+    source.write_bytes(b"x" * (2 << 20))
+    original = source.stat()
+    real_fstat = os.fstat
+
+    def truncate_after_open(fd):
+        info = real_fstat(fd)
+        if os.path.samestat(info, original) and info.st_size == original.st_size:
+            source.write_bytes(b"x" * (1 << 20))
+        return info
+
+    monkeypatch.setattr(os, "fstat", truncate_after_open)
+    with pytest.raises(tp.SourceChanged):
+        tp.pack(folder, tmp_path / "archive", compress=False)
+    assert list(tmp_path.iterdir()) == [folder]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="link creation requires Windows privileges")

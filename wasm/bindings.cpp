@@ -117,17 +117,7 @@ class Archive {
 
     // A flat plan avoids one JS object, path string and attribute map per
     // file. Both typed arrays are owned copies and survive WASM memory growth.
-    val blocks() {
-        std::vector<const Node*> ordered;
-        index->visit("", true, [&](const Entry& e) {
-            if (e.node.kind == Kind::File)
-                ordered.push_back(&e.node);
-        });
-        auto order = [](const Node* a, const Node* b) {
-            return a->start == b->start ? a->end < b->end : a->start < b->start;
-        };
-        if (!std::is_sorted(ordered.begin(), ordered.end(), order))
-            std::sort(ordered.begin(), ordered.end(), order);
+    static val blocks(const Blocks& ordered) {
         std::vector<double> fields;
         fields.reserve(4 * ordered.size());
         Bytes hashes(32 * ordered.size());
@@ -146,25 +136,6 @@ class Archive {
         info.set("fields", val::global("Float64Array").new_(val(view)));
         info.set("hashes", bytes(hashes));
         return info;
-    }
-
-    // Only descend through shards of this directory for listDir. Recursive
-    // enumeration requests the current frontier in one round trip to JS.
-    void pending(const Node& input, bool recursive, val& list, unsigned& count, unsigned depth,
-                 Size& budget) {
-        require(depth <= max_depth * 2 && budget-- > 0, "directory traversal limit exceeded");
-        auto* node = &input;
-        if (input.kind == Kind::Page) {
-            node = index->cached(input);
-            if (!node) {
-                list.set(count++, request(input.start, input.end, input.sha()));
-                return;
-            }
-        }
-        if (node->kind == Kind::Pages || recursive)
-            for (auto& [_, child] : node->children)
-                if (child.directory())
-                    pending(child, recursive, list, count, depth + 1, budget);
     }
 
   public:
@@ -230,31 +201,46 @@ class Archive {
         return checked([&] {
             auto response = val::object();
             const Node* node;
+            View rest;
             try {
-                node = index->find(path);
+                node = index->find(path, operation == "locate" ? &rest : nullptr);
             } catch (const Missing& page) {
                 auto list = val::array();
                 list.set(0, request(page.start, page.end, page.digest));
                 response.set("pages", list);
                 return response;
             }
-            if (operation == "stat") {
-                response.set("value", node ? describe(*node) : val::null());
+            if (operation == "stat" || operation == "locate") {
+                auto value = node ? describe(*node) : val::null();
+                if (!rest.empty()) {
+                    auto pair = val::array();
+                    pair.set(0, value);
+                    pair.set(1, std::string(rest));
+                    value = pair;
+                }
+                response.set("value", value);
                 return response;
             }
             bool recursive = operation != "list";
             if (node && node->directory()) {
                 auto list = val::array();
                 unsigned count = 0;
-                Size budget = max_items;
-                pending(*node, recursive, list, count, 0, budget);
+                index->pending(*node, recursive, [&](const Node& page, Size first, Size stop) {
+                    auto spec = request(page.start, page.end, page.sha());
+                    if (first != page.start || stop != page.end) {
+                        spec.set("first", js_size(first));
+                        spec.set("stop", js_size(stop));
+                    }
+                    list.set(count++, spec);
+                });
                 if (count) {
                     response.set("pages", list);
                     return response;
                 }
             }
             if (operation == "blocks") {
-                response.set("value", blocks());
+                index->visit_blocks(
+                    [&](const Blocks& ordered) { response.set("value", blocks(ordered)); });
                 return response;
             }
             if (operation == "tree") {

@@ -60,23 +60,36 @@ def benchmark(source: Path, samples: int):
     )
     metrics["decoded_bytes"], metrics["scan_ms"] = measure(read_all)
     with source.open("rb", buffering=0) as stream:
-        reads = []
+        calls = transferred = 0
 
         def read_at(start, length):
-            reads.append(length)
+            nonlocal calls, transferred
+            calls += 1
+            transferred += length
             stream.seek(start)
             return stream.read(length)
 
         with Reader(read_at, size=metrics["archive_bytes"]) as reader:
-            assert sorted(reader.files) == names
-        metrics["list_calls"] = len(reads)
-        metrics["list_bytes"] = sum(reads)
+            if sorted(reader.files) != names:
+                raise AssertionError("callback and local listings differ")
+        metrics["list_calls"] = calls
+        metrics["list_bytes"] = transferred
+
+        # Start with a cold reader so both the directory pages and the
+        # reachable file blocks contribute to the verification totals.
+        calls = transferred = 0
+        with Reader(read_at, size=metrics["archive_bytes"]) as reader:
+            metrics["verified_files"], metrics["verify_ms"] = measure(reader.verify)
+        metrics["verify_calls"] = calls
+        metrics["verify_bytes"] = transferred
+
         traces = []
         for p in targets:
-            reads.clear()
+            calls = transferred = 0
             with Reader(read_at, size=metrics["archive_bytes"]) as reader:
-                assert reader.stat(p) is not None
-                traces.append((len(reads), sum(reads)))
+                if reader.stat(p) is None:
+                    raise AssertionError("listed entry not found")
+                traces.append((calls, transferred))
         metrics["stat_calls_median"], metrics["stat_bytes_median"] = map(
             statistics.median, zip(*traces)
         )
@@ -85,7 +98,8 @@ def benchmark(source: Path, samples: int):
         destination = Path(directory) / "out"
         _, metrics["squash_ms"] = measure(lambda: squash(source, destination))
         with Reader(destination) as reader:
-            assert sorted(reader.files) == names
+            if sorted(reader.files) != names:
+                raise AssertionError("squash changed the listing")
     return metrics
 
 

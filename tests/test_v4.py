@@ -1,6 +1,7 @@
 import os
 import random
 import struct
+from types import SimpleNamespace
 
 import pytest
 
@@ -45,6 +46,22 @@ def test_empty_tree(tmp_path):
         pass
     with tp.Reader(p) as r:
         assert r.resolve_tree() == {} and r.files == [] and r.verify() == 0
+
+
+def test_metadata_rejects_unpaired_surrogates_without_losing_state(tmp_path):
+    path = tmp_path / "unicode"
+    valid = {"名称": ["\U00010400", "a\0b"]}
+    with tp.create(path, meta=valid) as w:
+        for invalid in ({"\ud800": 1}, {"key": ["\udfff"]}):
+            with pytest.raises(ValueError, match="UTF-8"):
+                w.set_meta(invalid)
+            with pytest.raises(ValueError, match="UTF-8"):
+                w.put("file", b"rejected-data", attributes=invalid)
+        w.put("file", b"ok", attributes=valid)
+    assert b"rejected-data" not in path.read_bytes()
+    with tp.Reader(path) as r:
+        assert r.meta == valid and r.stat("file")["名称"] == valid["名称"]
+        assert r.read_file("file") == b"ok" and r.verify() == 1
 
 
 def test_destination_created_while_writing(tmp_path):
@@ -167,6 +184,98 @@ def test_recompress_checkout_and_history(tmp_path):
     with tp.Reader(tmp_path / "out") as r:
         assert r.read_file("renamed") == b"ABCD" * 100
         assert r.blob_info("renamed")["compressed"]
+
+
+@pytest.mark.parametrize("append", [False, True])
+def test_caught_put_errors_do_not_publish_rejected_payloads(tmp_path, append):
+    path = tmp_path / "archive"
+    source = tmp_path / "input"
+    rejected = b"rejected-payload-for-test"
+    source.write_bytes(rejected + bytes(1 << 20))
+    if append:
+        with tp.create(path, work=True) as w:
+            w.put("base", b"previous")
+    previous = path.read_bytes() if append else b""
+    with tp.edit(path) if append else tp.create(path) as w:
+        w.mkdir("dir")
+        w.put("keep", b"safe")
+        with pytest.raises(ValueError):
+            w.put("dir", rejected)
+        with pytest.raises(ValueError):
+            w.put_file("../outside", source, compress=False)
+        with pytest.raises(ValueError):
+            w.put_stored(
+                "keep",
+                rejected,
+                compressed=False,
+                original_size=len(rejected),
+                attributes={"range": [0, 0]},
+            )
+        w.put("last", b"ok")
+    data = path.read_bytes()
+    assert data.startswith(previous) and rejected not in data
+    with tp.Reader(path) as r:
+        assert r.read_file("keep") == b"safe"
+        assert r.stat("last")["range"][0] == r.stat("keep")["range"][1]
+        assert r.verify() == (3 if append else 2)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_changed_disk_input_keeps_previous_descriptor(tmp_path, monkeypatch, stream):
+    path = tmp_path / "archive"
+    source = tmp_path / "input"
+    source.write_bytes(b"changed-during-import")
+    original = os.fstat
+    calls = 0
+
+    def changed(fd):
+        nonlocal calls
+        info = original(fd)
+        calls += 1
+        if calls == 1:
+            return info
+        return SimpleNamespace(st_size=info.st_size, st_mtime_ns=info.st_mtime_ns + 1)
+
+    with tp.create(path) as w:
+        w.put("keep", b"old")
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "fstat", changed)
+            with pytest.raises(tp.ConflictError):
+                w.put_file("keep", source, compress=False if stream else None)
+    assert source.read_bytes() not in path.read_bytes()
+    with tp.Reader(path) as r:
+        assert r.read_file("keep") == b"old" and r.verify() == 1
+
+
+def test_short_staging_writes_are_rolled_back(tmp_path, monkeypatch):
+    path = tmp_path / "archive"
+    source = tmp_path / "input"
+    source.write_bytes(b"partial-data")
+    with tp.create(path) as w:
+        write = w._stream.write
+        with monkeypatch.context() as patch:
+            patch.setattr(w._stream, "write", lambda data: write(data[:-1]))
+            with pytest.raises(OSError, match="short write"):
+                w.put("a", b"partial-data")
+            with pytest.raises(OSError, match="short write"):
+                w.put_file("b", source, compress=False)
+        w.put("c", b"complete")
+    assert b"partial-dat" not in path.read_bytes()
+    with tp.Reader(path) as r:
+        assert r.files == ["c"] and r.verify() == 1
+
+
+def test_failed_staging_rollback_prevents_publication(tmp_path, monkeypatch):
+    path = tmp_path / "archive"
+    with pytest.raises(ValueError, match="transaction is closed"), tp.create(path) as w:
+
+        def fail():
+            raise OSError("truncate failed")
+
+        monkeypatch.setattr(w._stream, "truncate", fail)
+        with pytest.raises(OSError, match="truncate failed"):
+            w.put("../invalid", b"unpublishable")
+    assert not path.exists() and w.commit is None
 
 
 def test_transaction_rollback_and_stale_edits(tmp_path):
@@ -305,6 +414,146 @@ def test_resolvers(tmp_path):
             r.resolve_tree(resolve_refs=True)
         with pytest.raises(tp.ResolutionError):
             r.files_with_refs()
+
+
+def test_external_resolver_contract_and_actual_byte_limit(tmp_path):
+    path = tmp_path / "refs"
+    with tp.create(path) as w:
+        w.external("data", "id", "store", 1)
+    with tp.Reader(path, max_file_size=3) as reader:
+        reader.external_resolver = lambda *_: None
+        assert reader.read_file_with_refs("data") is None
+        reader.external_resolver = lambda *_: b"abc"
+        assert reader.read_file_with_refs("data") == b"abc"
+        reader.external_resolver = lambda *_: b"abcd"
+        with pytest.raises(tp.FormatError, match="limit"):
+            reader.read_file_with_refs("data")
+        reader.external_resolver = lambda *_: "abc"
+        with pytest.raises(TypeError, match="bytes"):
+            reader.read_file_with_refs("data")
+
+
+def test_byte_limit_applies_to_text_links_and_each_mount(tmp_path):
+    root, middle, leaf = (tmp_path / name for name in ("root", "middle", "leaf"))
+    with tp.create(root) as w:
+        w.mount("lib", "middle", "test")
+        w.value("inline", "你好")
+        w.symlink("link", "long-name")
+        w.put("long-name", b"ok")
+    with tp.create(middle) as w:
+        w.mount("nested", "leaf", "test")
+    with tp.create(leaf) as w:
+        w.put("raw", b"abcd", compress=False)
+        w.put("packed", b"abcd", compress=True)
+        w.value("text", "中")
+        w.external("outside", "key", "store", 0)
+    with tp.Reader(root, max_file_size=3) as r:
+        for name in ("inline", "link"):
+            with pytest.raises(tp.FormatError, match="limit"):
+                r.read_file(name)
+        assert r.read_file("link", follow_symlink=True) == b"ok"
+    for outer, inner in [(3, 100), (100, 3)]:
+        with (
+            tp.Reader(leaf, external_resolver=lambda *_: b"abcd") as child,
+            tp.Reader(middle, max_file_size=inner, ref_resolver=lambda *_: child) as parent,
+            tp.Reader(root, max_file_size=outer, ref_resolver=lambda *_: parent) as r,
+        ):
+            assert child.read_file("raw") == b"abcd"
+            for member in ("raw", "packed", "outside"):
+                with pytest.raises(tp.FormatError, match="limit"):
+                    r.read_file_with_refs("lib/nested/" + member)
+            assert r.read_file_with_refs("lib/nested/text") == "中".encode()
+            assert child.read_file("packed") == b"abcd"
+
+
+def test_nested_mount_lookup_stops_at_first_mount(tmp_path):
+    top, middle, leaf = [tmp_path / name for name in ("top", "middle", "leaf")]
+    prefix = "level/" * 28
+    with tp.create(top, page_size=1024) as w:
+        for i in range(100):
+            w.put(f"{prefix}file-{i}", b"local")
+        w.mount(prefix + "外部", "bundle", "a")
+        w.symlink("alias", prefix + "外部")
+    with tp.create(middle) as w:
+        w.mount("books", "bundle", "b")
+    with tp.create(leaf) as w:
+        w.put("深/资料", b"inside")
+        w.symlink("深/link", "资料")
+        w.value("inline", "word")
+    calls = []
+
+    def resolve(ref, backend):
+        calls.append((ref, backend))
+        return {"a": second, "b": last}[backend]
+
+    with (
+        tp.Reader(leaf) as last,
+        tp.Reader(middle, ref_resolver=resolve) as second,
+        tp.Reader(top, ref_resolver=resolve) as first,
+    ):
+        path = "/" + prefix + "/外部//books///"
+        assert first.read_file_with_refs(prefix + "file-99") == b"local"
+        assert first.read_file_with_refs(prefix + "file-99/sub") is None
+        assert first.read_file_with_refs(prefix + "missing") is None
+        assert first.read_file_with_refs("alias/books/inline", follow_symlink=True) is None
+        assert first.read_file(path + "inline") is None
+        assert not calls
+        assert first.read_file_with_refs(path + "inline") == b"word"
+        assert first.read_file_with_refs(path + "深/link") == "资料".encode()
+        assert first.read_file_with_refs(path + "深/link/", follow_symlink=True) == b"inside"
+        assert first.read_file_with_refs(path + "missing") is None
+        assert calls == [("bundle", "a"), ("bundle", "b")]
+
+
+def test_expanded_views_keep_mount_order_and_independent_descriptors(tmp_path):
+    with tp.create(tmp_path / "child") as w:
+        w.value("inline", "t")
+        w.put("type/name", b"payload", attributes={"tags": ["one"]})
+        w.symlink("z", "type/name")
+    with tp.create(tmp_path / "top", page_size=512) as w:
+        w.mount("a/type", "child", "local")
+        w.mount("b", "child", "local")
+        w.put("c", b"own")
+        w.value("d", "inline")
+        w.external("e", "ext", "remote", 0)
+        w.mount("f", "child", "local")
+    calls = []
+
+    def resolve(ref, backend):
+        calls.append((ref, backend))
+        # Call back into the parent after its native traversal has completed.
+        reader.clear_cache()
+        return child
+
+    with (
+        tp.Reader(tmp_path / "child") as child,
+        tp.Reader(tmp_path / "top", ref_resolver=resolve) as reader,
+    ):
+        assert child.files_with_refs() == child.files
+        assert child.resolve_tree(resolve_refs=True) == child.resolve_tree()
+        assert reader.files == ["c", "e"] and calls == []
+        assert reader.files_with_refs() == [
+            "a/type/type/name",
+            "a/type/z",
+            "b/type/name",
+            "b/z",
+            "c",
+            "e",
+            "f/type/name",
+            "f/z",
+        ]
+        expanded = reader.resolve_tree(resolve_refs=True)
+        assert calls == [("child", "local")]
+        assert expanded["a"]["type"] == expanded["b"] == expanded["f"] == child.resolve_tree()
+        expanded["b"]["type"]["name"]["tags"].clear()
+        assert expanded["f"]["type"]["name"]["tags"] == ["one"]
+        assert expanded["e"] == reader.stat("e")
+        assert reader.resolve_tree()["b"]["type"] == "treepack_ref"
+    with tp.Reader(tmp_path / "top") as reader:
+        with pytest.raises(tp.ResolutionError, match="a/type"):
+            reader.resolve_tree(resolve_refs=True)
+        with pytest.raises(tp.ResolutionError, match="a/type"):
+            reader.files_with_refs()
 
 
 def test_coalesced_live_ranges_and_shared_blocks(tmp_path):

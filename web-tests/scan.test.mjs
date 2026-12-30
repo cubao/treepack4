@@ -63,6 +63,72 @@ test("a working edit decodes pages on first access and refuses a damaged touched
   await assert.rejects(squash(bad), IntegrityError);
 });
 
+test("empty files at the same offsets as later payloads do not split a read", async () => {
+  const w = await create();
+  for (let i = 0; i < 300; ++i) {
+    w.put("z" + i, "").put("a" + i, "x");
+  }
+  const { source, ranges } = observed(w.finish());
+  const r = await open(source);
+  assert.equal(await r.verify(), 600);
+  assert.deepEqual(
+    ranges.filter(([s]) => s >= 80 && s < 380),
+    [[80, 300]],
+  );
+  assert.equal(await r.readText("z299"), "");
+  r.close();
+});
+
+test("listDir and files coalesce inherited pages without reading superseded pages", async () => {
+  const w = await create({ work: true, pageSize: 512 });
+  const names = Array.from({ length: 4000 }, (_, i) => "src/" + String(i).padStart(5, "0"));
+  for (const name of names) w.put(name, "x");
+  const base = w.put("other/data", "y").finish();
+  const before = observed(base);
+  const first = await open(before.source);
+  before.ranges.length = 0;
+  const target = names[2000];
+  assert.equal((await first.stat(target)).original_size, 1);
+  assert.ok(before.ranges.length > 0);
+  first.close();
+  const updated = (await edit(base, { pageSize: 512 })).put(target, "changed").finish();
+  const { source, ranges } = observed(updated);
+  const r = await open(source);
+  ranges.length = 0;
+  assert.deepEqual(
+    (await r.listDir()).map((e) => e.name),
+    ["other", "src"],
+  );
+  assert.equal(ranges.length, 0);
+  for (const recursive of [false, true]) {
+    r.clearCache();
+    ranges.length = 0;
+    if (recursive) assert.deepEqual(await r.files(), ["other/data", ...names]);
+    else
+      assert.deepEqual(
+        (await r.listDir("src")).map((e) => "src/" + e.name),
+        names,
+      );
+    assert.ok(ranges.length > 0 && ranges.length <= 16);
+    for (const [s, n] of ranges) {
+      assert.ok(s >= 80 + names.length + 1);
+      assert.ok(s + n <= base.length - 128 || s >= base.length + 7);
+      assert.ok(before.ranges.every(([a, size]) => s + n <= a || a + size <= s));
+    }
+  }
+  ranges.length = 0;
+  assert.equal((await r.files()).length, names.length + 1);
+  assert.equal(ranges.length, 0);
+  assert.equal(await r.readText(target), "changed");
+  r.close();
+  const broken = Uint8Array.from(updated);
+  broken[80 + names.length + 1] ^= 1;
+  const damaged = await open(broken);
+  assert.equal(await damaged.readText(target), "changed");
+  await assert.rejects(damaged.files(), IntegrityError);
+  damaged.close();
+});
+
 test("empty trees, repeated empty extents, forced compression, and streaming stored copies", async () => {
   const w = await create();
   const empty = await open(await squash(w.finish()));

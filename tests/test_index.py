@@ -162,6 +162,62 @@ def test_scan_coalesces_only_directory_pages(tmp_path):
         assert len(reads) == 1 and reads[0][1] <= first
 
 
+def test_edited_tree_groups_only_reachable_shards(tmp_path):
+    path = tmp_path / "edited"
+    names = [f"src/{i:05}" for i in range(4000)]
+    with tp.create(path, work=True, page_size=512) as writer:
+        for name in names:
+            writer.put(name, b"x")
+        writer.put("other/data", b"y")
+    raw = path.read_bytes()
+    old_root, record = root(raw)
+    reads = []
+
+    def fetch(start, size):
+        reads.append((start, start + size))
+        return raw[start : start + size]
+
+    target = "src/02000"
+    with tp.Reader(fetch, size=len(raw)) as reader:
+        assert reader.version == 4
+        reads.clear()
+        assert reader.stat(target)["original_size"] == 1
+    replaced = reads.copy()
+    assert replaced
+    with tp.edit(path, page_size=512) as writer:
+        writer.put(target, b"changed")
+    old_size = len(raw)
+    raw = path.read_bytes()
+    latest_root, latest = root(raw)
+    with tp.Reader(fetch, size=len(raw)) as reader:
+        assert reader.generation == 2
+        reads.clear()
+        assert reader.list_dir() == [("other", "dir"), ("src", "dir_index_ref")]
+        assert not reads
+        for recursive in (False, True):
+            reader.clear_cache()
+            reads.clear()
+            if recursive:
+                assert reader.files == ["other/data", *names]
+            else:
+                assert ["src/" + e.name for e in reader.list_dir("src")] == names
+            assert 0 < len(reads) <= 16
+            for start, end in reads:
+                assert (record["pages_start"] <= start < end <= old_root) or (
+                    old_size < latest["pages_start"] <= start < end <= latest_root
+                )
+                assert all(end <= a or start >= b for a, b in replaced)
+        reads.clear()
+        assert reader.files == ["other/data", *names] and not reads
+        assert reader.read_file(target) == b"changed"
+    damaged = bytearray(raw)
+    damaged[record["pages_start"]] ^= 1
+    with tp.Reader(bytes(damaged)) as reader:
+        assert reader.read_file(target) == b"changed"
+        with pytest.raises(tp.IntegrityError):
+            _ = reader.files
+
+
 def test_legacy_unordered_fields_and_optional_size(tmp_path):
     c = zstandard.ZstdCompressor()
     payload = c.compress(b"text")
@@ -213,6 +269,47 @@ def test_verify_groups_adjacent_files_but_skips_deleted_data(tmp_path):
     damaged[82] ^= 1
     with tp.Reader(bytes(damaged)) as r, pytest.raises(tp.IntegrityError):
         r.verify()
+
+
+def test_verify_batches_share_one_read_across_empty_files_and_aliases(tmp_path):
+    path = tmp_path / "many"
+    count = 5000
+    with tp.create(path) as writer:
+        for i in range(count):
+            # Path order differs from physical order. Each pair starts at
+            # the same offset, and there are more entries than one batch.
+            writer.put(f"z{i:04}", b"")
+            writer.put(f"a{i:04}", bytes([i % 256]))
+        writer._index.put("alias", writer._index.lookup("a3000"))
+    raw = path.read_bytes()
+    calls = []
+
+    def read_at(start, size):
+        if 80 <= start < 80 + count:
+            calls.append((start, size))
+            with pytest.raises(RuntimeError, match="index is in use"):
+                reader.clear_cache()
+        return raw[start : start + size]
+
+    with tp.Reader(read_at, size=len(raw)) as reader:
+        assert reader.verify() == 2 * count + 1
+        assert calls == [(80, count)]
+        reader.clear_cache()
+        assert reader.read_file("z4999") == b""
+
+
+def test_verify_checks_each_digest_for_shared_bytes(tmp_path):
+    path = tmp_path / "mismatch"
+    with tp.create(path) as writer:
+        writer.put("a", b"shared")
+        alias = writer._index.lookup("a")
+        alias["stored_sha256"] = "00" * 32
+        writer._index.put("b", alias)
+    with tp.Reader(path) as reader:
+        for decode in (True, False):
+            with pytest.raises(tp.IntegrityError):
+                reader.verify(decode=decode)
+            assert reader.read_file("a") == b"shared"
 
 
 def test_encrypted_pages_relocated_and_edited(tmp_path):

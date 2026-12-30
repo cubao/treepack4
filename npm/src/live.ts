@@ -9,15 +9,22 @@ import {
   type EntryType,
   type Entry,
   type Descriptor,
+  type HTTPOptions,
   type OpenOptions,
 } from "./types.js";
 import { fileLimit } from "./archive.js";
 import { request, responseBytes, httpURL, checkRange, MiB } from "./source.js";
 
-const json = async (response: Response) =>
-  JSON.parse(
-    new TextDecoder("utf-8", { fatal: true }).decode(await responseBytes(response, 32 * MiB)),
-  );
+const metadataLimit = 32 * MiB;
+const json = (data: Uint8Array) =>
+  JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(data));
+async function complete(response: Response, limit: number) {
+  if (response.status !== 200 || response.headers.has("content-range")) {
+    await response.body?.cancel();
+    throw new FormatError("Expected a complete live response");
+  }
+  return responseBytes(response, limit);
+}
 const allowed = new Set<EntryType>(["file_blob", "dir", "symlink"]);
 export class LiveReader implements Tree {
   readonly version = "live" as const;
@@ -26,18 +33,19 @@ export class LiveReader implements Tree {
   readonly meta = {};
   readonly encrypted = false;
   readonly isWork = false;
-  bytesRead = 0;
   private closed = false;
-  private readonly maxFile: number;
   private constructor(
     private readonly session: URL,
-    private readonly opts: OpenOptions,
-  ) {
-    this.maxFile = fileLimit(opts);
-  }
+    private readonly opts: HTTPOptions,
+    public bytesRead: number,
+    readonly maxFileSize: number,
+  ) {}
   static async open(address: string | URL, opts: OpenOptions = {}) {
+    const limit = fileLimit(opts);
     const root = httpURL(address);
-    const info = await json(await request(root, opts));
+    root.pathname = root.pathname.replace(/\/+$/, "");
+    const data = await complete(await request(root, opts), metadataLimit);
+    const info = json(data);
     if (
       info?.version !== 1 ||
       typeof info.session !== "string" ||
@@ -45,34 +53,50 @@ export class LiveReader implements Tree {
     )
       throw new FormatError("Invalid live session");
     root.pathname = root.pathname.replace(/\/$/, "") + "/" + info.session + "/";
-    const { headers, credentials, fetch, signal, maxFileSize } = opts;
-    return new LiveReader(root, { headers, credentials, fetch, signal, maxFileSize });
+    // Preserve the original encoding of gateway query parameters.
+    root.search = root.search
+      .slice(1)
+      .split("&")
+      .filter((field) => field && !new URLSearchParams(field).has("path"))
+      .join("&");
+    const { headers, credentials, fetch, signal } = opts;
+    return new LiveReader(root, { headers, credentials, fetch, signal }, data.length, limit);
   }
-  private async get(action: string, path: string, range?: string) {
+  private async get(action: "list" | "stat" | "file", path: string, span?: [number, number]) {
     if (this.closed) throw new SourceChanged("Session closed");
     const url = new URL(this.session);
     url.pathname += action;
-    url.searchParams.set("path", pathOf(path));
+    url.search += (url.search ? "&" : "?") + new URLSearchParams({ path: pathOf(path) });
+    const range = span && "bytes=" + span[0] + "-" + (span[1] - 1);
     try {
       const res = await request(url, this.opts, range);
       if (this.closed) {
         await res.body?.cancel();
         throw new SourceChanged("Session closed");
       }
-      this.bytesRead += Number(res.headers.get("content-length") ?? 0);
-      return res;
+      let data: Uint8Array;
+      if (span) {
+        await checkRange(res, ...span);
+        const length = span[1] - span[0];
+        data = await responseBytes(res, length, length);
+      } else data = await complete(res, action === "file" ? this.maxFileSize : metadataLimit);
+      if (this.closed) throw new SourceChanged("Session closed");
+      this.bytesRead += data.length;
+      return data;
     } catch (e) {
       if (e instanceof SourceChanged) this.close();
+      else if (this.closed) throw new SourceChanged("Session closed");
       throw e;
     }
   }
   async listDir(path = ""): Promise<Entry[]> {
-    const data = await json(await this.get("list", path));
+    const data = json(await this.get("list", path));
     if (!Array.isArray(data)) throw new FormatError("Invalid live directory");
     const seen = new Set<string>();
     return data.map((item) => {
       if (
         !Array.isArray(item) ||
+        item.length !== 2 ||
         typeof item[0] !== "string" ||
         !item[0] ||
         item[0].includes("/") ||
@@ -89,8 +113,11 @@ export class LiveReader implements Tree {
   }
   async stat(path: string): Promise<Descriptor | null> {
     try {
-      const data = await json(await this.get("stat", path));
+      const data = json(await this.get("stat", path));
       if (!allowed.has(data?.type)) throw new FormatError("Invalid live descriptor");
+      if (data.type !== "dir") integer(data.original_size, "live file size");
+      if (data.type === "symlink" && typeof data.target !== "string")
+        throw new FormatError("Invalid live link");
       return data;
     } catch (e) {
       if (e instanceof HTTPError && e.status === 404) return null;
@@ -113,36 +140,28 @@ export class LiveReader implements Tree {
   async files() {
     return (await this.walk()).filter((item) => listed(item.type)).map((item) => item.name);
   }
-  async readFile(path: string) {
+  private async file(path: string, span?: [number, number]) {
     try {
-      const res = await this.get("file", path);
-      if (res.status !== 200) {
-        await res.body?.cancel();
-        throw new FormatError("Expected a complete file");
-      }
-      return await responseBytes(res, this.maxFile);
+      return await this.get("file", path, span);
     } catch (e) {
       if (e instanceof HTTPError && e.status === 404) return null;
       throw e;
     }
   }
+  readFile(path: string) {
+    return this.file(path);
+  }
   async readRange(path: string, start: number, end: number) {
-    integer(start);
-    integer(end - start, "range", this.maxFile);
+    integer(start, "start");
+    integer(end, "end");
+    integer(end - start, "range", this.maxFileSize);
     if (start === end) {
       const d = await this.stat(path);
       if (!d || d.type === "dir") return null;
       if (start > (d.original_size ?? 0)) throw new RangeError("Range outside file");
       return new Uint8Array();
     }
-    try {
-      const res = await this.get("file", path, "bytes=" + start + "-" + (end - 1));
-      await checkRange(res, start, end);
-      return await responseBytes(res, end - start, end - start);
-    } catch (e) {
-      if (e instanceof HTTPError && e.status === 404) return null;
-      throw e;
-    }
+    return this.file(path, [start, end]);
   }
   close() {
     this.closed = true;

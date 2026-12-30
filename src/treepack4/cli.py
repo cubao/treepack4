@@ -47,6 +47,15 @@ def _output(value=None, *, end="\n", flush=False):
         raise
 
 
+class _Parser(argparse.ArgumentParser):
+    def print_help(self, file=None):
+        # argparse can silently discard write errors on unbuffered stdout.
+        if file is None or file is sys.stdout:
+            _output(self.format_help(), end="")
+        else:
+            super().print_help(file)
+
+
 class _Version(argparse.Action):
     def __call__(self, parser, namespace, values, option_string=None):
         from importlib.metadata import version
@@ -104,7 +113,7 @@ class _Operation(argparse.Action):
 
 
 def _parser():
-    p = argparse.ArgumentParser(
+    p = _Parser(
         prog="treepack4",
         description="Read TreePack v1 through v4. Write only v4.",
         formatter_class=argparse.RawDescriptionHelpFormatter,

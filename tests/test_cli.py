@@ -1,8 +1,10 @@
+import errno
 import json
 import os
 import subprocess
 import sys
 from importlib.metadata import version
+from types import SimpleNamespace
 
 import pytest
 
@@ -78,7 +80,33 @@ def test_closed_output_pipe_does_not_retry_at_shutdown(tmp_path):
                 stderr=subprocess.PIPE,
                 timeout=30,
             )
-        assert result.returncode == 1 and result.stderr == b""
+        assert (result.returncode, result.stderr) == (1, b""), args
+
+
+def test_windows_invalid_argument_is_only_quiet_for_pipe_output(monkeypatch, capsys, tmp_path):
+    def invalid(*args):
+        raise OSError(errno.EINVAL, "invalid argument")
+
+    read, write = os.pipe()
+    os.close(read)
+    with os.fdopen(write, "wb") as pipe, (tmp_path / "output").open("wb") as file:
+        output = SimpleNamespace(fileno=pipe.fileno, flush=invalid)
+        windows = SimpleNamespace(platform="win32", stdout=output, stderr=sys.stderr)
+        monkeypatch.setattr(commands, "sys", windows)
+        monkeypatch.setattr(commands, "_run", lambda args: None)
+        assert commands.main(["ls", "archive"]) == 1
+        assert not capsys.readouterr().err
+
+        output.fileno = file.fileno
+        assert commands.main(["ls", "archive"]) == 1
+        assert "invalid argument" in capsys.readouterr().err
+
+        # A pipe on stdout must not hide errors from the input archive.
+        output.fileno = pipe.fileno
+        output.flush = lambda: None
+        monkeypatch.setattr(commands, "_run", invalid)
+        assert commands.main(["ls", "archive"]) == 1
+        assert "invalid argument" in capsys.readouterr().err
 
 
 def test_empty_missing_and_wrong_kind(cli, tmp_path):

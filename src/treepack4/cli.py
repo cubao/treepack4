@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import getpass
 import json
 import math
 import os
+import stat
 import sys
 import warnings
 from contextlib import nullcontext, suppress
@@ -22,11 +24,34 @@ _COMMAND_ERRORS = (OSError, ValueError, TypeError, IndexError, OverflowError)
 _DIRECTORIES = ("dir", "dir_index_ref")
 
 
+def _stdout_is_pipe():
+    try:
+        return stat.S_ISFIFO(os.fstat(sys.stdout.fileno()).st_mode)
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def _output(value=None, *, end="\n", flush=False):
+    try:
+        if isinstance(value, bytes):
+            sys.stdout.buffer.write(value)
+        elif value is not None:
+            print(value, end=end)
+        if flush:
+            sys.stdout.flush()
+    except OSError as exc:
+        # Windows can report EINVAL when a pipe reader exits. Only translate
+        # failures from the actual pipe write or flush, never input errors.
+        if sys.platform == "win32" and exc.errno == errno.EINVAL and _stdout_is_pipe():
+            raise BrokenPipeError(errno.EPIPE, "Broken pipe") from exc
+        raise
+
+
 class _Version(argparse.Action):
     def __call__(self, parser, namespace, values, option_string=None):
         from importlib.metadata import version
 
-        print(f"{parser.prog} {version('treepack4')}")
+        _output(f"{parser.prog} {version('treepack4')}")
         parser.exit()
 
 
@@ -278,14 +303,14 @@ def _list_json(entries):
     # Preserve a single JSON array without materializing another dict and
     # the encoded output for every name in a wide directory at once.
     batch_size = 1024
-    sys.stdout.write("[")
+    _output("[", end="")
     for start in range(0, len(entries), batch_size):
         if start:
-            sys.stdout.write(", ")
+            _output(", ", end="")
         batch = entries[start : start + batch_size]
         encoded = json.dumps([{"name": name, "type": kind} for name, kind in batch])
-        sys.stdout.write(encoded[1:-1])
-    print("]")
+        _output(encoded[1:-1], end="")
+    _output("]")
 
 
 def _inspect(args, reader):
@@ -304,9 +329,9 @@ def _inspect(args, reader):
             return {"binary_hex": data.hex()}
 
         try:
-            print(json.dumps(info, ensure_ascii=False, default=binary))
+            _output(json.dumps(info, ensure_ascii=False, default=binary))
         except UnicodeEncodeError:
-            print(json.dumps(info, default=binary))
+            _output(json.dumps(info, default=binary))
     elif args.command == "ls":
         entries = reader.list_dir(args.path)
         if not entries and args.path and _kind(reader, args.path) not in _DIRECTORIES:
@@ -316,14 +341,14 @@ def _inspect(args, reader):
         else:
             for name, kind in entries:
                 try:
-                    print(f"{kind}\t{name}")
+                    _output(f"{kind}\t{name}")
                 except UnicodeEncodeError:
-                    print(f"{kind}\t{json.dumps(name)}")
+                    _output(f"{kind}\t{json.dumps(name)}")
     elif args.command == "cat":
-        sys.stdout.buffer.write(_cat(reader, args.path, args.range))
+        _output(_cat(reader, args.path, args.range))
     elif args.command == "verify":
         count = reader.verify()
-        print(f"Verified {count} local file{'s' if count != 1 else ''}")
+        _output(f"Verified {count} local file{'s' if count != 1 else ''}")
 
 
 def _run(args):
@@ -332,14 +357,14 @@ def _run(args):
         with serve(
             args.directory, mode=args.mode, host=args.host, port=args.port, origin=args.origin
         ) as server:
-            print(server.url, flush=True)
+            _output(server.url, flush=True)
             server.serve_forever()
         return
     if cmd == "patch" and not args.operations:
         raise ValueError("specify at least one patch operation")
     secret = _passcode(args)
     if cmd == "pack":
-        print(
+        _output(
             pack(
                 args.directory,
                 args.output,
@@ -352,13 +377,13 @@ def _run(args):
             )
         )
     elif cmd == "patch":
-        print(_patch(args, secret))
+        _output(_patch(args, secret))
     elif cmd == "squash":
-        print(squash(args.source, args.output, passcode=secret, level=args.level))
+        _output(squash(args.source, args.output, passcode=secret, level=args.level))
     elif cmd == "checkout":
-        print(checkout(args.source, args.output, passcode=secret))
+        _output(checkout(args.source, args.output, passcode=secret))
     elif cmd == "recover":
-        print(json.dumps(recover(args.source, args.output, passcode=secret)))
+        _output(json.dumps(recover(args.source, args.output, passcode=secret)))
     else:
         context = (
             nullcontext(LiveReader(args.source))
@@ -375,12 +400,12 @@ def main(argv=None):
             _run(_parser().parse_args(argv))
         finally:
             # Small outputs (including argparse help) may still be buffered.
-            sys.stdout.flush()
+            _output(flush=True)
     except BrokenPipeError:
         # A downstream command such as head is done. Do not retry the write
         # at interpreter shutdown or close a caller's redirected stream.
         if argv is None:
-            with suppress(BrokenPipeError):
+            with suppress(OSError):
                 sys.stdout.close()
         return 1
     except KeyboardInterrupt:

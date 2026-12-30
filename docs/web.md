@@ -53,8 +53,8 @@ make viewer-dev NOTSHAPELY_TARBALL=build/local-deps/cubao-notshapely-0.6.3.tgz
 从仓库运行 `make npm-pack` 后，可以在其他项目安装本地构建的两个包。文件名随各包版本变化。
 
 ```sh
-npm install /path/to/dist/npm/cubao-treepack4-0.1.1.tgz \
-            /path/to/dist/npm/cubao-treepack4-viewer-0.1.1.tgz
+npm install /path/to/dist/npm/cubao-treepack4-0.2.0.tgz \
+            /path/to/dist/npm/cubao-treepack4-viewer-0.2.0.tgz
 ```
 
 从公开 registry 安装时，核心包和查看器可分别用 `npm install @cubao/treepack4` 和 `npm install @cubao/treepack4-viewer`。若要查看 Geobuf，还需在使用方项目安装可选依赖。普通构建不依赖相邻源码目录。
